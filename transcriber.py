@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+자막 변환 워커 모듈 v5.0
+- 화자 이름 편집 기능
+- 구간 변환 지원
+"""
+
+import os
+import json
+import time
+import threading
+import tempfile
+from typing import Callable, Optional, List, Dict, Any
+
+from config import Config, Status, TRItem
+from utils import (fmt_time, fmt_duration, unique_path, get_file_duration,
+                   parse_time_str, extract_audio_segment, json_load, json_save)
+from dependencies import deps
+
+
+class Transcriber:
+    """자막 변환 관리자"""
+    
+    def __init__(self,
+                 save_path: str,
+                 hf_token: str = "",
+                 on_log: Optional[Callable] = None,
+                 on_progress: Optional[Callable] = None,
+                 on_status: Optional[Callable] = None,
+                 on_detail: Optional[Callable] = None,
+                 on_preview: Optional[Callable] = None,
+                 on_segments: Optional[Callable] = None,
+                 on_complete: Optional[Callable] = None,
+                 on_queue_update: Optional[Callable] = None,
+                 on_item_progress: Optional[Callable] = None,
+                 on_speakers_detected: Optional[Callable] = None):
+        
+        self.save_path = save_path
+        self.hf_token = hf_token
+        
+        self._on_log = on_log or (lambda x: None)
+        self._on_progress = on_progress or (lambda x: None)
+        self._on_status = on_status or (lambda x: None)
+        self._on_detail = on_detail or (lambda x: None)
+        self._on_preview = on_preview or (lambda x: None)
+        self._on_segments = on_segments or (lambda d, t: None)
+        self._on_complete = on_complete or (lambda ok, fail, time: None)
+        self._on_queue_update = on_queue_update or (lambda: None)
+        self._on_item_progress = on_item_progress or (lambda item, progress: None)
+        self._on_speakers_detected = on_speakers_detected or (lambda item, speakers: None)
+        
+        self._cancel = False
+        self._lock = threading.Lock()
+        
+        # 모델 캐시
+        self.whisper_model = None
+        self.whisper_name = None
+        self.diar_pipe = None
+        
+        # 전역 화자 이름 매핑 로드
+        self.global_speaker_map = json_load(Config.SPEAKER_MAP_FILE, {})
+    
+    def cancel(self):
+        """변환 취소"""
+        self._cancel = True
+    
+    def unload_models(self):
+        """모델 언로드"""
+        self.whisper_model = None
+        self.whisper_name = None
+        self.diar_pipe = None
+        
+        import gc
+        gc.collect()
+    
+    def get_model_status(self) -> str:
+        """모델 로드 상태 반환"""
+        if self.whisper_model:
+            return f"Whisper 모델: {self.whisper_name} (로드됨)"
+        return "Whisper 모델: 로드되지 않음"
+    
+    def save_speaker_map(self, speaker_map: Dict[str, str]):
+        """전역 화자 이름 매핑 저장"""
+        self.global_speaker_map.update(speaker_map)
+        json_save(Config.SPEAKER_MAP_FILE, self.global_speaker_map)
+    
+    def get_speaker_name(self, speaker_id: str, item_map: Dict[str, str] = None) -> str:
+        """화자 ID에 대한 이름 반환 (항목별 매핑 우선)"""
+        if item_map and speaker_id in item_map:
+            return item_map[speaker_id]
+        if speaker_id in self.global_speaker_map:
+            return self.global_speaker_map[speaker_id]
+        return speaker_id
+    
+    def _load_whisper_model(self, model_name: str) -> bool:
+        """Whisper 모델 로드"""
+        if self.whisper_model and self.whisper_name == model_name:
+            return True
+        
+        self._on_status(f"모델 로딩 ({model_name})...")
+        self._on_detail({"stage": "loading", "elapsed": 0})
+        self._on_log(f"Whisper 로딩: {model_name} [{deps.whisper_backend}]")
+        
+        load_start = time.time()
+        
+        try:
+            if deps.has_faster_whisper:
+                device = "cuda" if deps.has_cuda else "cpu"
+                compute = "float16" if deps.has_cuda else "int8"
+                self.whisper_model = deps.whisper_model_class(
+                    model_name, device=device, compute_type=compute
+                )
+                self._on_log(f"  디바이스: {device}, 연산: {compute}")
+            else:
+                import whisper
+                self.whisper_model = whisper.load_model(model_name)
+            
+            self.whisper_name = model_name
+            load_time = time.time() - load_start
+            self._on_log(f"모델 로딩 완료 ({load_time:.1f}초)")
+            return True
+            
+        except Exception as e:
+            self._on_log(f"모델 로딩 실패: {e}")
+            return False
+    
+    def _load_diarization(self) -> bool:
+        """화자 분리 파이프라인 로드"""
+        if self.diar_pipe:
+            return True
+        
+        if not deps.has_diarization:
+            return False
+        
+        self._on_log("화자 분리 파이프라인 로딩...")
+        
+        try:
+            token = self.hf_token if self.hf_token else True
+            self.diar_pipe = deps.diarization_pipeline_class.from_pretrained(
+                "pyannote/speaker-diarization-3.1",
+                use_auth_token=token
+            )
+            self._on_log("화자 분리 로딩 완료")
+            return True
+        except Exception as e:
+            self._on_log(f"화자 분리 로딩 실패: {e}")
+            return False
+    
+    def _prepare_audio_file(self, item: TRItem) -> str:
+        """오디오 파일 준비 (구간 추출 포함)"""
+        # 구간 지정이 없으면 원본 파일 사용
+        if not item.start_time and not item.end_time:
+            return item.filepath
+        
+        # 임시 파일로 구간 추출
+        self._on_log(f"  구간 추출: {item.start_time or '처음'} ~ {item.end_time or '끝'}")
+        
+        base_name = os.path.splitext(os.path.basename(item.filepath))[0]
+        ext = os.path.splitext(item.filepath)[1]
+        temp_path = os.path.join(tempfile.gettempdir(), f"{base_name}_segment{ext}")
+        
+        if extract_audio_segment(item.filepath, temp_path, item.start_time, item.end_time):
+            return temp_path
+        else:
+            self._on_log("  구간 추출 실패, 전체 파일 사용")
+            return item.filepath
+    
+    def _transcribe_faster_whisper(self, audio_path: str, item: TRItem, lang: str, 
+                                    file_start_time: float) -> tuple:
+        """faster-whisper로 변환"""
+        self._on_log("  🎤 음성 인식 시작 (실시간)...")
+        
+        lang_param = None if lang == "auto" else lang
+        
+        seg_generator, info = self.whisper_model.transcribe(
+            audio_path,
+            language=lang_param,
+            beam_size=5,
+            vad_filter=True
+        )
+        
+        det_lang = info.language
+        total_duration = info.duration
+        segs = []
+        
+        for seg in seg_generator:
+            if self._cancel:
+                break
+            
+            segs.append({
+                'start': seg.start,
+                'end': seg.end,
+                'text': seg.text.strip()
+            })
+            
+            item.segments_done = len(segs)
+            item.current_text = seg.text.strip()
+            
+            if total_duration > 0:
+                progress = seg.end / total_duration * 100
+                elapsed = time.time() - file_start_time
+                
+                item.progress = progress
+                self._on_item_progress(item, progress)
+                self._on_detail({"stage": "transcribing", "elapsed": elapsed})
+                self._on_segments(len(segs), f"{progress:.0f}%")
+                self._on_preview(item.current_text)
+                
+                if len(segs) % 10 == 0:
+                    eta = elapsed * (100 - progress) / progress if progress > 0 else 0
+                    self._on_log(f"  📊 {len(segs)}개 | {progress:.1f}% | ETA {fmt_duration(eta)}")
+        
+        item.segments_total = len(segs)
+        return segs, det_lang
+    
+    def _transcribe_openai_whisper(self, audio_path: str, item: TRItem, lang: str,
+                                    file_start_time: float) -> tuple:
+        """openai-whisper로 변환"""
+        import whisper
+        
+        self._on_log("  🎤 음성 인식 시작 (배치)...")
+        
+        opts = {'fp16': False}
+        if lang != "auto":
+            opts['language'] = lang
+        
+        res = self.whisper_model.transcribe(audio_path, **opts)
+        det_lang = res.get('language', '?')
+        
+        segs = []
+        for s in res['segments']:
+            segs.append({
+                'start': s['start'],
+                'end': s['end'],
+                'text': s['text'].strip()
+            })
+        
+        item.segments_total = len(segs)
+        item.progress = 100
+        self._on_item_progress(item, 100)
+        self._on_segments(len(segs), len(segs))
+        
+        return segs, det_lang
+    
+    def _do_diarization(self, audio_path: str, item: TRItem, start_time: float) -> Optional[List]:
+        """화자 분리 수행"""
+        if not self.diar_pipe:
+            return None
+        
+        item.status = Status.DIARIZING
+        self._on_queue_update()
+        self._on_detail({"stage": "diarizing", "elapsed": time.time() - start_time})
+        self._on_preview("화자 분리 분석 중...")
+        self._on_log("  화자 분리...")
+        
+        try:
+            diar = self.diar_pipe(audio_path)
+            spks = [
+                {'start': t.start, 'end': t.end, 'speaker': s}
+                for t, _, s in diar.itertracks(yield_label=True)
+            ]
+            
+            # 감지된 화자 목록 추출
+            unique_speakers = sorted(set(s['speaker'] for s in spks))
+            num_speakers = len(unique_speakers)
+            
+            self._on_log(f"  화자 {num_speakers}명 감지: {', '.join(unique_speakers)}")
+            self._on_preview(f"화자 {num_speakers}명 감지됨")
+            
+            # 화자 감지 콜백 호출 (UI에서 이름 편집 가능하도록)
+            self._on_speakers_detected(item, unique_speakers)
+            
+            return spks
+        except Exception as e:
+            self._on_log(f"  화자 분리 실패: {str(e)[:100]}")
+            return None
+    
+    def _do_translation(self, segs: List, target_lang: str, 
+                        start_time: float) -> Optional[List]:
+        """번역 수행"""
+        if not deps.has_translator:
+            return None
+        
+        self._on_detail({"stage": "translating", "elapsed": time.time() - start_time})
+        self._on_preview(f"번역 중 → {target_lang}")
+        self._on_log(f"  번역 → {target_lang}")
+        
+        try:
+            translator = deps.translator_class(source='auto', target=target_lang)
+            out = []
+            total = len(segs)
+            batch_size = 5
+            
+            for i in range(0, len(segs), batch_size):
+                if self._cancel:
+                    break
+                
+                batch = segs[i:i + batch_size]
+                txts = [s['text'] for s in batch]
+                progress = min(i + batch_size, total)
+                self._on_preview(f"번역 중... ({progress}/{total})")
+                
+                try:
+                    combined = '\n###\n'.join(txts)
+                    result = translator.translate(combined)
+                    parts = result.split('\n###\n')
+                    
+                    for j, s in enumerate(batch):
+                        t = parts[j] if j < len(parts) else s['text']
+                        out.append({
+                            'start': s['start'],
+                            'end': s['end'],
+                            'text': t.strip()
+                        })
+                except Exception:
+                    for s in batch:
+                        try:
+                            t = translator.translate(s['text'])
+                            out.append({
+                                'start': s['start'],
+                                'end': s['end'],
+                                'text': t
+                            })
+                        except Exception:
+                            out.append(s)
+            
+            self._on_log("  번역 완료")
+            return out
+            
+        except Exception as e:
+            self._on_log(f"  번역 실패: {str(e)[:100]}")
+            return None
+    
+    def _save_output(self, base: str, segs: List, fmt: str, 
+                     inc_ts: bool, spks: Optional[List] = None,
+                     speaker_map: Dict[str, str] = None) -> str:
+        """출력 파일 저장 (화자 이름 매핑 적용)"""
+        def get_speaker(t):
+            if not spks:
+                return ""
+            for s in spks:
+                if s['start'] <= t < s['end']:
+                    speaker_id = s['speaker']
+                    speaker_name = self.get_speaker_name(speaker_id, speaker_map)
+                    return f"[{speaker_name}] "
+            return ""
+        
+        if fmt == "SRT":
+            path = unique_path(f"{base}.srt")
+            with open(path, 'w', encoding='utf-8') as f:
+                for i, s in enumerate(segs, 1):
+                    f.write(f"{i}\n")
+                    f.write(f"{fmt_time(s['start'], 'srt')} --> {fmt_time(s['end'], 'srt')}\n")
+                    f.write(f"{get_speaker(s['start'])}{s['text'].strip()}\n\n")
+        
+        elif fmt == "VTT":
+            path = unique_path(f"{base}.vtt")
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write("WEBVTT\n\n")
+                for s in segs:
+                    f.write(f"{fmt_time(s['start'], 'vtt')} --> {fmt_time(s['end'], 'vtt')}\n")
+                    f.write(f"{get_speaker(s['start'])}{s['text'].strip()}\n\n")
+        
+        elif fmt == "JSON":
+            path = unique_path(f"{base}.json")
+            data = {
+                'segments': [
+                    {
+                        'start': s['start'],
+                        'end': s['end'],
+                        'text': s['text'].strip(),
+                        'speaker': get_speaker(s['start']).strip('[] ')
+                    }
+                    for s in segs
+                ],
+                'speaker_map': speaker_map or {}
+            }
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        
+        else:  # TXT
+            path = unique_path(f"{base}.txt")
+            with open(path, 'w', encoding='utf-8') as f:
+                for s in segs:
+                    ts = f"[{fmt_time(s['start'], 'simple')}] " if inc_ts else ""
+                    f.write(f"{ts}{get_speaker(s['start'])}{s['text'].strip()}\n")
+        
+        return path
+    
+    def transcribe_item(self, item: TRItem, model_name: str, lang: str,
+                        formats: List[str], inc_timestamp: bool,
+                        do_diarization: bool, do_translation: bool,
+                        trans_target: str, start_time: float) -> bool:
+        """단일 항목 변환"""
+        file_start_time = time.time()
+        
+        # 오디오 파일 준비 (구간 추출)
+        audio_path = self._prepare_audio_file(item)
+        temp_file = audio_path != item.filepath
+        
+        try:
+            # 파일 길이 확인
+            item.duration = get_file_duration(audio_path)
+            if item.duration > 0:
+                self._on_log(f"  파일 길이: {fmt_duration(item.duration)}")
+            
+            # Whisper 변환
+            self._on_detail({"stage": "transcribing", "elapsed": time.time() - start_time})
+            
+            if deps.has_faster_whisper:
+                segs, det_lang = self._transcribe_faster_whisper(audio_path, item, lang, file_start_time)
+            else:
+                segs, det_lang = self._transcribe_openai_whisper(audio_path, item, lang, file_start_time)
+            
+            if self._cancel:
+                return False
+            
+            self._on_log(f"  ✓ 언어: {det_lang}, 세그먼트: {len(segs)}개")
+            
+            # 화자 분리
+            spks = None
+            if do_diarization and self.diar_pipe:
+                if self._cancel:
+                    return False
+                spks = self._do_diarization(audio_path, item, start_time)
+            
+            # 번역
+            trans_segs = None
+            if do_translation and deps.has_translator:
+                if self._cancel:
+                    return False
+                item.status = Status.TRANSLATING
+                self._on_queue_update()
+                trans_segs = self._do_translation(segs, trans_target, start_time)
+            
+            if self._cancel:
+                return False
+            
+            # 저장
+            self._on_detail({"stage": "saving", "elapsed": time.time() - start_time})
+            self._on_preview("파일 저장 중...")
+            
+            base = os.path.splitext(item.filepath)[0]
+            for fmt in formats:
+                out = self._save_output(base, segs, fmt, inc_timestamp, spks, item.speaker_map)
+                item.outputs.append(out)
+                self._on_log(f"  ✓ {os.path.basename(out)}")
+                
+                if trans_segs:
+                    tout = self._save_output(f"{base}_{trans_target}", trans_segs, fmt, inc_timestamp, spks, item.speaker_map)
+                    item.outputs.append(tout)
+                    self._on_log(f"  ✓ {os.path.basename(tout)}")
+            
+            return True
+            
+        finally:
+            # 임시 파일 정리
+            if temp_file and os.path.exists(audio_path):
+                try:
+                    os.remove(audio_path)
+                except Exception:
+                    pass
+    
+    def transcribe_queue(self, queue: list, model_name: str, lang: str,
+                         formats: List[str], inc_timestamp: bool,
+                         do_diarization: bool, do_translation: bool,
+                         trans_target: str,
+                         cloud_upload_callback: Optional[Callable] = None):
+        """대기열 전체 변환"""
+        self._cancel = False
+        start_time = time.time()
+        
+        # 모델 로드
+        if not self._load_whisper_model(model_name):
+            self._on_status("모델 로딩 실패")
+            return
+        
+        # 화자 분리 로드
+        if do_diarization:
+            self._load_diarization()
+        
+        with self._lock:
+            pending = [i for i in queue if i.status == Status.PENDING]
+        
+        total = len(pending)
+        ok_count = 0
+        fail_count = 0
+        completed_items = []
+        
+        for idx, item in enumerate(pending, 1):
+            if self._cancel:
+                item.status = Status.CANCELLED
+                continue
+            
+            item.status = Status.TRANSCRIBING
+            item.progress = 0
+            self._on_queue_update()
+            self._on_status(f"[{idx}/{total}] 변환: {item.filename}")
+            self._on_log(f"[{idx}/{total}] {item.filename}")
+            
+            if item.start_time or item.end_time:
+                self._on_log(f"  구간: {item.start_time or '처음'} ~ {item.end_time or '끝'}")
+            
+            file_start = time.time()
+            
+            try:
+                success = self.transcribe_item(
+                    item, model_name, lang, formats, inc_timestamp,
+                    do_diarization, do_translation, trans_target, start_time
+                )
+                
+                if success:
+                    item.status = Status.COMPLETED
+                    item.progress = 100
+                    self._on_item_progress(item, 100)
+                    file_time = time.time() - file_start
+                    self._on_log(f"  완료 ({fmt_duration(file_time)})")
+                    ok_count += 1
+                    completed_items.append(item)
+                else:
+                    item.status = Status.CANCELLED
+                    
+            except Exception as e:
+                import traceback
+                full_error = traceback.format_exc()
+                self._on_log(f"  ✗ 오류 발생:\n{full_error[:500]}")
+                item.status = Status.FAILED
+                item.error = str(e)[:300]
+                fail_count += 1
+            
+            self._on_queue_update()
+            self._on_progress((idx / total) * 100)
+            self._on_preview("")
+        
+        total_time = time.time() - start_time
+        
+        # 클라우드 업로드 콜백
+        if cloud_upload_callback and completed_items:
+            cloud_upload_callback(completed_items)
+        
+        self._on_complete(ok_count, fail_count, total_time)
