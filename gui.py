@@ -25,6 +25,9 @@ from dependencies import deps
 from downloader import Downloader
 from transcriber import Transcriber
 from cloud_uploader import CloudUploader
+from logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 class App:
@@ -960,25 +963,30 @@ class App:
         self._update_status("중지됨")
     
     def _on_download_complete(self, ok: int, fail: int):
-        """다운로드 완료 콜백"""
-        self.is_downloading = False
-        self.root.after(0, lambda: self._update_status(f"완료: 성공 {ok}, 실패 {fail}"))
-        self.root.after(0, self._update_dl_tree)
-        play_sound('ok' if fail == 0 else 'err')
+        """다운로드 완료 콜백 (워커 스레드에서 호출됨)"""
+        def _complete_on_main():
+            self.is_downloading = False
+            self._update_status(f"완료: 성공 {ok}, 실패 {fail}")
+            self._update_dl_tree()
+            play_sound('ok' if fail == 0 else 'err')
+        self.root.after(0, _complete_on_main)
     
     def _auto_add_to_transcribe(self, completed_items: List[DLItem]):
-        """자동 자막 생성 대기열 추가"""
+        """자동 자막 생성 대기열 추가 (워커 스레드에서 호출됨)"""
+        # 데이터를 미리 준비하고 UI 업데이트는 메인 스레드에서 수행
+        new_items = []
         for item in completed_items:
             if item.output and os.path.exists(item.output):
-                tr_item = TRItem(filepath=item.output)
-                self.tr_queue.append(tr_item)
-        
-        self.root.after(0, self._update_tr_tree)
-        self._log(f"자막 생성 대기열에 {len(completed_items)}개 추가됨")
-        
-        # 자동 시작
-        if not self.is_transcribing:
-            self.root.after(1000, self._start_transcribe)
+                new_items.append(TRItem(filepath=item.output))
+
+        def _add_on_main_thread():
+            self.tr_queue.extend(new_items)
+            self._update_tr_tree()
+            self._log(f"자막 생성 대기열에 {len(new_items)}개 추가됨")
+            if not self.is_transcribing:
+                self.root.after(1000, self._start_transcribe)
+
+        self.root.after(0, _add_on_main_thread)
     
     # ========== 검색 기능 ==========
     
@@ -1225,22 +1233,24 @@ class App:
         self._update_status("모델 언로드됨")
     
     def _on_transcribe_complete(self, ok: int, fail: int, total_time: float):
-        """자막 생성 완료 콜백"""
-        self.is_transcribing = False
+        """자막 생성 완료 콜백 (워커 스레드에서 호출됨)"""
         from utils import fmt_duration
-        self.root.after(0, lambda: self._update_status(
-            f"완료: 성공 {ok}, 실패 {fail} ({fmt_duration(total_time)})"
-        ))
-        self.root.after(0, self._update_tr_tree)
-        play_sound('ok' if fail == 0 else 'err')
+        def _complete_on_main():
+            self.is_transcribing = False
+            self._update_status(f"완료: 성공 {ok}, 실패 {fail} ({fmt_duration(total_time)})")
+            self._update_tr_tree()
+            play_sound('ok' if fail == 0 else 'err')
+        self.root.after(0, _complete_on_main)
     
     def _on_speakers_detected(self, item: TRItem, speakers: List[str]):
-        """화자 감지 콜백"""
-        # 기존 전역 매핑에서 이름 가져오기
-        if self.transcriber:
-            for speaker in speakers:
-                if speaker in self.transcriber.global_speaker_map:
-                    item.speaker_map[speaker] = self.transcriber.global_speaker_map[speaker]
+        """화자 감지 콜백 (워커 스레드에서 호출됨)"""
+        # speaker_map 업데이트는 데이터 조작이므로 스레드 안전하게 처리
+        def _update_on_main():
+            if self.transcriber:
+                for speaker in speakers:
+                    if speaker in self.transcriber.global_speaker_map:
+                        item.speaker_map[speaker] = self.transcriber.global_speaker_map[speaker]
+        self.root.after(0, _update_on_main)
     
     def _edit_speaker_names(self):
         """화자 이름 편집 다이얼로그"""
@@ -1391,22 +1401,32 @@ class App:
             self.cloud_status_label.configure(text="연결된 서비스 없음", foreground=Config.COLORS['muted'])
     
     def _upload_completed_files(self, completed_items: List[TRItem], service: str = None):
-        """완료된 파일 클라우드 업로드"""
+        """완료된 파일 클라우드 업로드 (워커 스레드에서 호출될 수 있음)"""
         if service is None:
-            service = self.cloud_service.get()
+            # cloud_service.get()은 Tkinter 위젯이므로 메인 스레드에서만 접근
+            def _get_service_and_upload():
+                svc = self.cloud_service.get()
+                self._do_cloud_upload(completed_items, svc)
+            self.root.after(0, _get_service_and_upload)
+            return
+
+        self._do_cloud_upload(completed_items, service)
+
+    def _do_cloud_upload(self, completed_items: List[TRItem], service: str):
+        """실제 클라우드 업로드 수행"""
         if service == '없음':
             return
-        
+
         files_to_upload = []
         for item in completed_items:
             files_to_upload.extend(item.outputs)
-        
+
         if files_to_upload:
             self._log(f"클라우드 업로드 시작: {len(files_to_upload)}개 파일")
-            
+
             def upload():
                 self.cloud_uploader.upload_files(files_to_upload, service)
-            
+
             threading.Thread(target=upload, daemon=True).start()
     
     # ========== UI 업데이트 ==========
@@ -1515,8 +1535,8 @@ class App:
         pass  # 트리에서 이미 표시됨
     
     def _log(self, message: str):
-        """로그 출력"""
-        print(f"[LOG] {message}")
+        """로그 출력 (GUI 콜백 메시지를 파일/콘솔 로그로도 기록)"""
+        logger.info(message)
     
     # ========== 대기열 관리 ==========
     

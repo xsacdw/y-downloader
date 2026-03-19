@@ -4,3 +4,5 @@ yt-dlp
 faster-whisper
 python-multipart
 slowapi
+loguru
+keyring

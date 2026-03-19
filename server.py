@@ -33,6 +33,9 @@ from downloader import Downloader
 from transcriber import Transcriber
 from dependencies import deps
 from utils import is_playlist_url
+from logging_config import get_logger
+
+logger = get_logger(__name__)
 
 try:
     from cloud_uploader import CloudUploader
@@ -270,6 +273,7 @@ async def _periodic_cleanup():
 # ---------------------------------------------------------------------------
 async def _do_download(task: dict, req: DownloadRequest):
     async with download_sem:
+        logger.info("Download task started: id={}, url={}, quality={}", task["id"], req.url, req.quality)
         task["status"] = "downloading"
         task_dir = DOWNLOAD_DIR / task["id"]
         task_dir.mkdir(parents=True, exist_ok=True)
@@ -317,11 +321,13 @@ async def _do_download(task: dict, req: DownloadRequest):
                 if item.output and os.path.isfile(item.output):
                     file_size = os.path.getsize(item.output)
                     if file_size > MAX_DOWNLOAD_BYTES:
+                        logger.warning("Download file too large ({} bytes), task={}", file_size, task["id"])
                         task["status"] = "failed"
                         task["error"] = "File exceeds 2GB size limit"
                         os.remove(item.output)
                     else:
                         task["output_file"] = item.output
+                        logger.info("Download task completed: id={}, file={}", task["id"], item.output)
 
                         # Auto-transcribe if requested
                         if req.auto_transcribe and task["status"] == "completed":
@@ -335,14 +341,18 @@ async def _do_download(task: dict, req: DownloadRequest):
                                 _do_transcribe(tr_task, item.output, tr_req)
                             )
                             task["auto_transcribe_task_id"] = tr_task["id"]
+                            logger.info("Auto-transcribe task created: id={}", tr_task["id"])
                 else:
+                    logger.error("Download output file not found: task={}", task["id"])
                     task["status"] = "failed"
                     task["error"] = "Output file not found"
             else:
+                logger.error("Download task failed: id={}, error={}", task["id"], item.error)
                 task["status"] = "failed"
                 task["error"] = item.error or "Download failed"
 
         except Exception as e:
+            logger.exception("Download task exception: id={}", task["id"])
             task["status"] = "failed"
             task["error"] = str(e)[:300]
 
@@ -352,6 +362,7 @@ async def _do_download(task: dict, req: DownloadRequest):
 # ---------------------------------------------------------------------------
 async def _do_transcribe(task: dict, filepath: str, req: TranscribeRequest):
     async with transcribe_sem:
+        logger.info("Transcribe task started: id={}, file={}, model={}", task["id"], filepath, req.model)
         task["status"] = "transcribing"
         out_dir = TRANSCRIBE_DIR / task["id"]
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -399,6 +410,7 @@ async def _do_transcribe(task: dict, filepath: str, req: TranscribeRequest):
                 None, lambda: transcriber._load_whisper_model(req.model)
             )
             if not model_loaded:
+                logger.error("Whisper model load failed for task={}, model={}", task["id"], req.model)
                 task["status"] = "failed"
                 task["error"] = f"Whisper 모델 '{req.model}' 로드 실패"
                 return
@@ -427,11 +439,14 @@ async def _do_transcribe(task: dict, filepath: str, req: TranscribeRequest):
                 task["status"] = "completed"
                 task["progress"] = 100
                 task["output_files"] = item.outputs
+                logger.info("Transcribe task completed: id={}, outputs={}", task["id"], len(item.outputs))
             else:
+                logger.error("Transcribe task failed: id={}, error={}", task["id"], item.error)
                 task["status"] = "failed"
                 task["error"] = item.error or "Transcription failed"
 
         except Exception as e:
+            logger.exception("Transcribe task exception: id={}", task["id"])
             task["status"] = "failed"
             task["error"] = str(e)[:300]
 
@@ -505,6 +520,7 @@ async def health(request: Request):
 @limiter.limit("10/minute")
 async def start_download(request: Request, body: DownloadRequest):
     task = _new_task("download")
+    logger.info("API /api/download: url={}, quality={}, task_id={}", body.url, body.quality, task["id"])
     asyncio.create_task(_do_download(task, body))
     return {"task_id": task["id"], "status": "pending"}
 
@@ -643,6 +659,7 @@ async def start_transcribe(
     except Exception as e:
         raise HTTPException(500, f"File upload failed: {str(e)[:100]}")
 
+    logger.info("API /api/transcribe: file={}, model={}, task_id={}", file.filename, req.model, task["id"])
     asyncio.create_task(_do_transcribe(task, str(upload_path), req))
     return {"task_id": task["id"], "status": "pending"}
 
@@ -874,6 +891,7 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8000))
     host = os.environ.get("HOST", "0.0.0.0")
-    print(f"Starting server on {host}:{port}")
-    print(f"Dependencies: {deps.get_status_text()}")
+    logger.info("Starting server on {}:{}", host, port)
+    for line in deps.get_status_text().split("\n"):
+        logger.info("  {}", line)
     uvicorn.run(app, host=host, port=port)

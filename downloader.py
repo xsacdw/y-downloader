@@ -14,12 +14,15 @@ from typing import Callable, Optional, List
 from config import Config, Status, DLItem, SearchResult
 from utils import is_login_err, fmt_eta, parse_time_str, is_playlist_url
 from dependencies import deps
+from logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 class Downloader:
     """다운로드 관리자"""
-    
-    def __init__(self, 
+
+    def __init__(self,
                  save_path: str,
                  cookie_path: str = "",
                  youtube_api_key: str = "",
@@ -29,7 +32,7 @@ class Downloader:
                  on_complete: Optional[Callable] = None,
                  on_item_progress: Optional[Callable] = None,
                  on_queue_update: Optional[Callable] = None):
-        
+
         self.save_path = save_path
         self.cookie_path = cookie_path
         self.youtube_api_key = youtube_api_key
@@ -39,9 +42,10 @@ class Downloader:
         self._on_complete = on_complete or (lambda ok, fail: None)
         self._on_item_progress = on_item_progress or (lambda item, progress: None)
         self._on_queue_update = on_queue_update or (lambda: None)
-        
+
         self._cancel = False
         self._lock = threading.Lock()
+        logger.debug("Downloader initialized: save_path={}", save_path)
     
     def cancel(self):
         """다운로드 취소"""
@@ -50,25 +54,27 @@ class Downloader:
     def extract_playlist_items(self, url: str) -> List[dict]:
         """플레이리스트/채널에서 개별 영상 URL 추출"""
         if not deps.has_ytdlp:
+            logger.warning("yt-dlp not available for playlist extraction")
             return []
-        
+
         import yt_dlp
-        
+
+        logger.info("Extracting playlist items from: {}", url)
         items = []
-        
+
         opts = {
             'extract_flat': True,
             'quiet': True,
             'no_warnings': True,
         }
-        
+
         if self.cookie_path and os.path.isfile(self.cookie_path):
             opts['cookiefile'] = self.cookie_path
-        
+
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-                
+
                 if 'entries' in info:
                     for idx, entry in enumerate(info['entries']):
                         if entry:
@@ -84,18 +90,23 @@ class Downloader:
                         'title': info.get('title', 'Video'),
                         'index': 1
                     })
+            logger.info("Extracted {} items from playlist", len(items))
         except Exception as e:
+            logger.error("Playlist extraction failed for {}: {}", url, str(e)[:200])
             self._on_log(f"플레이리스트 추출 실패: {str(e)[:100]}")
-        
+
         return items
     
     def search_youtube(self, query: str, max_results: int = 20) -> List[SearchResult]:
         """유튜브 검색 - YouTube API 사용 가능 시 API 사용, 아니면 yt-dlp 사용"""
+        logger.info("YouTube search: query='{}', max_results={}", query, max_results)
         # YouTube API 키가 있으면 API 사용
         if self.youtube_api_key:
+            logger.debug("Using YouTube Data API for search")
             return self._search_with_api(query, max_results)
-        
+
         # API 키가 없으면 yt-dlp 사용
+        logger.debug("Using yt-dlp for search (no API key)")
         return self._search_with_ytdlp(query, max_results)
     
     def _search_with_api(self, query: str, max_results: int = 20) -> List[SearchResult]:
@@ -183,13 +194,15 @@ class Downloader:
                     upload_timestamp=upload_timestamp
                 ))
             
+            logger.info("YouTube API search completed: {} results", len(results))
             self._on_log(f"YouTube API로 {len(results)}개 검색 완료")
-            
+
         except Exception as e:
+            logger.error("YouTube API search failed: {}", str(e)[:200])
             self._on_log(f"API 검색 실패: {str(e)[:100]}")
             # API 실패 시 yt-dlp로 펴백
             return self._search_with_ytdlp(query, max_results)
-        
+
         return results
     
     def _parse_iso_duration(self, duration: str) -> str:
@@ -211,6 +224,7 @@ class Downloader:
     def _search_with_ytdlp(self, query: str, max_results: int = 20) -> List[SearchResult]:
         """yt-dlp로 검색 (날짜 정보 없음)"""
         if not deps.has_ytdlp:
+            logger.warning("yt-dlp not available for search")
             return []
         
         import yt_dlp
@@ -291,19 +305,22 @@ class Downloader:
                                 upload_timestamp=upload_timestamp
                             ))
         except Exception as e:
+            logger.error("yt-dlp search failed: {}", str(e)[:200])
             self._on_log(f"검색 실패: {str(e)[:100]}")
-        
+
         return results
     
     def download_item(self, item: DLItem, quality: str, skip_existing: bool) -> bool:
         """단일 항목 다운로드"""
         if not deps.has_ytdlp:
+            logger.error("yt-dlp not installed, cannot download")
             item.error = "yt-dlp 미설치"
             item.status = Status.FAILED
             return False
-        
+
         import yt_dlp
-        
+
+        logger.info("Download started: url={}, quality={}", item.url, quality)
         is_mp3 = quality == 'MP3'
         
         # yt-dlp 옵션 설정
@@ -385,33 +402,39 @@ class Downloader:
             # 중복 건너뛰기로 스킵된 경우
             if not download_occurred and skip_existing:
                 if item.output and os.path.exists(item.output):
+                    logger.info("Skipped (already downloaded, file exists): {}", item.url)
                     self._on_log(f"  ⏭ 이미 다운로드됨 (기존 파일 사용)")
                 else:
+                    logger.info("Skipped (already in archive): {}", item.url)
                     self._on_log(f"  ⏭ 이미 다운로드됨 (아카이브 기록)")
                     item.output = ""
 
             item.status = Status.COMPLETED
             item.progress = 100
             self._on_item_progress(item, 100)
+            logger.info("Download completed: {} -> {}", item.url, item.output)
             return True
-            
+
         except Exception as e:
             err = str(e)
             if is_login_err(err):
                 item.error = "로그인 필요 (쿠키 설정 필요)"
+                logger.warning("Login required for {}", item.url)
             else:
                 item.error = err[:300]
+                logger.error("Download failed for {}: {}", item.url, err[:200])
             return False
     
     def download_queue(self, queue: list, quality: str, skip_existing: bool,
                        auto_subtitle_callback: Optional[Callable] = None):
         """대기열 전체 다운로드"""
         self._cancel = False
-        
+
         with self._lock:
             pending = [i for i in queue if i.status == Status.PENDING]
-        
+
         total = len(pending)
+        logger.info("Download queue started: {} items, quality={}", total, quality)
         ok_count = 0
         fail_count = 0
         completed_items = []  # 자동 자막 생성용
@@ -488,9 +511,11 @@ class Downloader:
         
         # 자동 자막 생성 콜백 호출
         if auto_subtitle_callback and completed_items:
+            logger.info("Auto-subtitle queue: adding {} completed items", len(completed_items))
             self._on_log(f"자동 자막 생성 대기열에 {len(completed_items)}개 추가")
             auto_subtitle_callback(completed_items)
-        
+
+        logger.info("Download queue finished: success={}, failed={}", ok_count, fail_count)
         self._on_complete(ok_count, fail_count)
     
     def _progress_hook(self, d: dict, item: DLItem):

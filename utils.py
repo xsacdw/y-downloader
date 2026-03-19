@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Optional, Any, Tuple
 
 from config import Config
+from logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 def fmt_time(sec: float, fmt: str = 'srt') -> str:
@@ -102,8 +105,8 @@ def json_load(path: Path, default: Optional[Any] = None) -> Any:
         if path.exists():
             with open(path, 'r', encoding='utf-8') as f:
                 return json.load(f)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("Failed to load JSON from {}: {}", path, e)
     return default if default is not None else {}
 
 
@@ -113,7 +116,8 @@ def json_save(path: Path, data: Any) -> bool:
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         return True
-    except Exception:
+    except Exception as e:
+        logger.error("Failed to save JSON to {}: {}", path, e)
         return False
 
 
@@ -127,8 +131,8 @@ def play_sound(sound_type: str = 'ok') -> None:
                 capture_output=True,
                 timeout=2
             )
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Failed to play sound: {}", e)
 
 
 def open_location(path: str) -> None:
@@ -140,8 +144,8 @@ def open_location(path: str) -> None:
             subprocess.run(['explorer', '/select,', path])
         else:
             subprocess.run(['xdg-open', os.path.dirname(path)])
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("Failed to open file location {}: {}", path, e)
 
 
 def open_file(path: str) -> None:
@@ -153,8 +157,8 @@ def open_file(path: str) -> None:
             os.startfile(path)
         else:
             subprocess.run(['xdg-open', path])
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("Failed to open file {}: {}", path, e)
 
 
 def get_file_duration(filepath: str) -> float:
@@ -168,7 +172,8 @@ def get_file_duration(filepath: str) -> float:
             timeout=10
         )
         return float(result.stdout.strip())
-    except Exception:
+    except Exception as e:
+        logger.debug("Failed to get file duration for {}: {}", filepath, e)
         return 0
 
 
@@ -212,23 +217,23 @@ def get_system_theme() -> str:
             )
             value, _ = winreg.QueryValueEx(key, 'AppsUseLightTheme')
             return 'dark' if value == 0 else 'light'
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Failed to detect system theme: {}", e)
     return 'light'
 
 
-def extract_audio_segment(input_path: str, output_path: str, 
+def extract_audio_segment(input_path: str, output_path: str,
                           start_time: Optional[str] = None,
                           end_time: Optional[str] = None) -> bool:
     """FFmpeg를 사용하여 오디오 구간 추출"""
     try:
         cmd = ['ffmpeg', '-y', '-i', input_path]
-        
+
         if start_time:
             start_sec = parse_time_str(start_time)
             if start_sec is not None:
                 cmd.extend(['-ss', str(start_sec)])
-        
+
         if end_time:
             end_sec = parse_time_str(end_time)
             if end_sec is not None:
@@ -238,10 +243,14 @@ def extract_audio_segment(input_path: str, output_path: str,
                     cmd.extend(['-t', str(duration)])
                 else:
                     cmd.extend(['-to', str(end_sec)])
-        
+
         cmd.extend(['-vn', '-acodec', 'copy', output_path])
-        
+
+        logger.debug("Extracting audio segment: {}", ' '.join(cmd))
         result = subprocess.run(cmd, capture_output=True, timeout=300)
+        if result.returncode != 0:
+            logger.error("FFmpeg audio extraction failed (rc={}): {}", result.returncode, result.stderr[:200] if result.stderr else "")
         return result.returncode == 0
-    except Exception:
+    except Exception as e:
+        logger.error("Audio segment extraction error: {}", e)
         return False

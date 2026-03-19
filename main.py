@@ -59,10 +59,19 @@ from tkinter import messagebox
 # 의존성 체크
 from dependencies import deps
 
+try:
+    from logging_config import get_logger
+    logger = get_logger(__name__)
+except ImportError:
+    import logging
+    logger = logging.getLogger(__name__)
+    logging.basicConfig(level=logging.INFO)
+
 
 def check_dependencies():
     """필수 의존성 체크"""
     if not deps.has_ytdlp:
+        logger.error("yt-dlp is not installed")
         try:
             root = tk.Tk()
             root.withdraw()
@@ -75,54 +84,52 @@ def check_dependencies():
             )
             root.destroy()
         except Exception:
-            print("=" * 50)
-            print("오류: yt-dlp가 설치되지 않았습니다.")
-            print("설치: pip install yt-dlp")
-            print("=" * 50)
+            logger.error("Failed to show GUI error dialog for missing yt-dlp")
         return False
     return True
 
 
 def print_startup_info():
     """시작 정보 출력"""
-    print("=" * 60)
-    print(f"유튜브/강의 다운로더 & 자막 생성기 v5.0")
-    print("=" * 60)
-    print(deps.get_status_text())
-    print("=" * 60)
+    logger.info("=" * 60)
+    logger.info("유튜브/강의 다운로더 & 자막 생성기 v5.0")
+    logger.info("=" * 60)
+    for line in deps.get_status_text().split("\n"):
+        logger.info(line)
+    logger.info("=" * 60)
 
 
 def main():
     """메인 함수"""
     # 시작 정보 출력
     print_startup_info()
-    
+
     # 필수 의존성 체크
     if not check_dependencies():
         sys.exit(1)
-    
+
     # 드래그앤드롭 지원 시 TkinterDnD 사용
     if deps.has_tkdnd:
         try:
             import tkinterdnd2
             root = tkinterdnd2.TkinterDnD.Tk()
-            print("드래그앤드롭 지원: 활성화")
+            logger.info("Drag-and-drop support: enabled")
         except Exception:
             root = tk.Tk()
-            print("드래그앤드롭 지원: 비활성화 (초기화 실패)")
+            logger.warning("Drag-and-drop support: disabled (initialization failed)")
     else:
         root = tk.Tk()
-        print("드래그앤드롭 지원: 비활성화 (tkinterdnd2 미설치)")
-    
+        logger.info("Drag-and-drop support: disabled (tkinterdnd2 not installed)")
+
     # GUI 시작
     from gui import App
-    
+
     app = App(root)
-    
-    print("=" * 60)
-    print("GUI 시작됨")
-    print("=" * 60)
-    
+
+    logger.info("=" * 60)
+    logger.info("GUI started")
+    logger.info("=" * 60)
+
     root.mainloop()
 
 
