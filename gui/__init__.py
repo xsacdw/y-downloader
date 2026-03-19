@@ -39,8 +39,8 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"{Config.APP_NAME} v{Config.APP_VERSION}")
-        self.root.geometry("900x750")
-        self.root.minsize(800, 600)
+        self.root.geometry("1050x800")
+        self.root.minsize(900, 650)
 
         # 설정 로드
         self.settings = json_load(Config.CONFIG_FILE, self._default_settings())
@@ -107,8 +107,24 @@ class App:
             try:
                 self.root.tk.eval('package require tkdnd')
                 self.dnd_enabled = True
-            except Exception:
-                pass
+                logger.info("DnD setup: enabled")
+                # macOS fix: modern macOS sends NSPasteboardTypeFileURL but
+                # tkdnd_macosx.tcl only maps NSFilenamesPboardType and
+                # public.file-url. Add the missing type mapping.
+                if self.root.tk.call('tk', 'windowingsystem') == 'aqua':
+                    self.root.tk.eval(
+                        'dict set ::tkdnd::generic::_platform2tkdnd'
+                        ' NSPasteboardTypeFileURL DND_Files'
+                    )
+                    self.root.tk.eval(
+                        'dict lappend ::tkdnd::generic::_tkdnd2platform'
+                        ' DND_Files NSPasteboardTypeFileURL'
+                    )
+                    logger.info("DnD macOS fix: NSPasteboardTypeFileURL mapping added")
+            except Exception as e:
+                logger.warning("DnD setup failed: {}", e)
+        else:
+            logger.info("DnD setup: skipped (tkinterdnd2 not available)")
 
     def _create_drop_zone(self, parent, icon, text, subtext, dnd_type, drop_callback):
         """시각적 드롭 영역 생성"""
@@ -135,27 +151,36 @@ class App:
             widget.drop_target_register(dnd_type)
 
         def _on_enter(event):
-            border_frame.configure(bg=hover_border)
-            for w in [zone, icon_label, text_label, sub_label]:
-                w.configure(bg=hover_bg)
-            text_label.configure(fg=hover_fg)
-            icon_label.configure(fg=hover_fg)
-            return event.action
+            try:
+                border_frame.configure(bg=hover_border)
+                for w in [zone, icon_label, text_label, sub_label]:
+                    w.configure(bg=hover_bg)
+                text_label.configure(fg=hover_fg)
+                icon_label.configure(fg=hover_fg)
+            except Exception as e:
+                logger.error("DnD enter visual error: {}", e)
+            return event.action or 'copy'
 
         def _on_leave(event):
-            border_frame.configure(bg=border_color)
-            for w in [zone, icon_label, text_label, sub_label]:
-                w.configure(bg=normal_bg)
-            text_label.configure(fg=normal_fg)
-            icon_label.configure(fg=normal_fg)
+            try:
+                border_frame.configure(bg=border_color)
+                for w in [zone, icon_label, text_label, sub_label]:
+                    w.configure(bg=normal_bg)
+                text_label.configure(fg=normal_fg)
+                icon_label.configure(fg=normal_fg)
+            except Exception as e:
+                logger.error("DnD leave visual error: {}", e)
 
         def _on_position(event):
-            return event.action
+            return event.action or 'copy'
 
         def _on_drop(event):
             _on_leave(event)
-            drop_callback(event)
-            return event.action
+            try:
+                drop_callback(event)
+            except Exception as e:
+                logger.error("DnD drop callback error: {}", e)
+            return event.action or 'copy'
 
         for widget in [zone, icon_label, text_label, sub_label]:
             widget.dnd_bind('<<DropEnter>>', _on_enter)
@@ -169,12 +194,15 @@ class App:
         widget.drop_target_register(dnd_type)
 
         def _on_enter(event):
-            return event.action
+            return event.action or 'copy'
         def _on_position(event):
-            return event.action
+            return event.action or 'copy'
         def _wrapped_drop(event):
-            drop_callback(event)
-            return event.action
+            try:
+                drop_callback(event)
+            except Exception as e:
+                logger.error("DnD drop callback error: {}", e)
+            return event.action or 'copy'
 
         widget.dnd_bind('<<DropEnter>>', _on_enter)
         widget.dnd_bind('<<DropPosition>>', _on_position)
@@ -221,23 +249,45 @@ class App:
     # ========== 이벤트 핸들러 ==========
 
     def _on_file_drop(self, event):
-        files = self.root.tk.splitlist(event.data)
+        logger.debug("Drop event received: data={}", repr(event.data))
+        try:
+            files = self.root.tk.splitlist(event.data)
+        except Exception:
+            # macOS sometimes gives space-separated paths with braces
+            raw = event.data.strip()
+            if raw.startswith('{') and raw.endswith('}'):
+                raw = raw[1:-1]
+            files = [raw] if raw else []
+        logger.debug("Parsed drop files: {}", files)
         added = 0
+        skipped = 0
         for filepath in files:
+            filepath = filepath.strip()
+            if not filepath:
+                continue
             if os.path.isfile(filepath):
                 ext = os.path.splitext(filepath)[1].lower()
                 if ext in Config.SUPPORTED_EXT:
                     self._add_to_tr_queue(filepath)
                     added += 1
+                else:
+                    skipped += 1
+                    logger.debug("Skipped unsupported file: {} (ext={})", filepath, ext)
             elif os.path.isdir(filepath):
-                for filename in os.listdir(filepath):
+                for filename in sorted(os.listdir(filepath)):
                     fext = os.path.splitext(filename)[1].lower()
                     if fext in Config.SUPPORTED_EXT:
                         self._add_to_tr_queue(os.path.join(filepath, filename))
                         added += 1
+            else:
+                logger.debug("Drop path not found: {}", filepath)
         if added > 0:
             self._log(f"드래그앤드롭으로 {added}개 파일 추가")
             self._update_status(f"{added}개 파일 추가됨")
+        elif skipped > 0:
+            self._log(f"지원하지 않는 파일 형식입니다 ({skipped}개)")
+        else:
+            self._log("드래그앤드롭: 추가할 파일이 없습니다")
 
     def _change_theme(self):
         self.current_theme = self.theme_var.get()
