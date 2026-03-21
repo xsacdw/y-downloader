@@ -248,6 +248,8 @@ class App:
         create_transcribe_tab(self)
         create_settings_tab(self)
 
+        self._bind_global_keys()
+
         self._create_statusbar()
 
     def _create_statusbar(self):
@@ -308,18 +310,49 @@ class App:
         apply_theme(self.root, self.current_theme)
         messagebox.showinfo("테마 변경", "테마가 변경되었습니다.\n일부 변경사항은 앱 재시작 후 적용됩니다.")
 
+    def _bind_global_keys(self):
+        """모든 탭에 공통 단축키 바인딩"""
+        self.root.bind_all('<Return>', self._on_global_enter)
+        self.root.bind_all('<Escape>', self._on_global_escape)
+        self.root.bind_all('<Delete>', self._on_global_delete)
+        self.root.bind_all('<BackSpace>', self._on_global_delete)
+
+    def _current_tab_index(self) -> int:
+        try:
+            return self.notebook.index(self.notebook.select())
+        except Exception:
+            return -1
+
     def _on_global_enter(self, event):
         widget = event.widget
         if isinstance(widget, (ttk.Entry, tk.Entry, ttk.Combobox)):
             return
-        # Treeview에서 Enter 시 해당 트리뷰 바인딩이 처리하므로 스킵
         if isinstance(widget, ttk.Treeview):
             return
-        current_tab = self.notebook.index(self.notebook.select())
-        if current_tab == 2:
-            self._start_transcribe()
-        elif current_tab == 0:
+        tab = self._current_tab_index()
+        if tab == 0:
             self._start_download()
+        elif tab == 1:
+            self._add_search_to_queue()
+        elif tab == 2:
+            self._start_transcribe()
+
+    def _on_global_escape(self, event):
+        tab = self._current_tab_index()
+        if tab == 0:
+            self._stop_download()
+        elif tab == 2:
+            self._stop_transcribe()
+
+    def _on_global_delete(self, event):
+        widget = event.widget
+        if isinstance(widget, (ttk.Entry, tk.Entry)):
+            return
+        tab = self._current_tab_index()
+        if tab == 0:
+            self._on_dl_tree_delete()
+        elif tab == 2:
+            self._on_tr_tree_delete()
 
     def _on_tr_tree_delete(self, event=None):
         """자막 대기열 선택 항목 삭제 (Delete/BackSpace 키)"""

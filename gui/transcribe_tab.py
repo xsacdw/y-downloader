@@ -212,8 +212,4 @@ def create_transcribe_tab(app):
     app.tr_tree.bind('<Delete>', app._on_tr_tree_delete)
     app.tr_tree.bind('<BackSpace>', app._on_tr_tree_delete)
 
-    # Esc 중지 바인딩 (탭 전체)
-    tab.bind_all('<Escape>', lambda e: app._stop_transcribe())
-
-    # 기존 글로벌 Enter 바인딩
-    tab.bind_all('<Return>', app._on_global_enter)
+    # 글로벌 단축키는 gui/__init__.py._bind_global_keys()에서 통합 관리
