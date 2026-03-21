@@ -387,6 +387,11 @@ class App:
         threading.Thread(target=extract, daemon=True).start()
 
     def _start_download(self):
+        # Reset CANCELLED/FAILED items so Enter can restart after Esc stop
+        for item in self.dl_queue:
+            if item.status in (Status.CANCELLED, Status.FAILED):
+                item.status = Status.PENDING
+        self._update_dl_tree()
         pending = [i for i in self.dl_queue if i.status == Status.PENDING]
         if not pending:
             messagebox.showinfo("알림", "다운로드할 항목이 없습니다.")
@@ -638,6 +643,11 @@ class App:
         self._select_tr_files()
 
     def _start_transcribe(self):
+        # Reset CANCELLED/FAILED items so Enter can restart after Esc stop
+        for item in self.tr_queue:
+            if item.status in (Status.CANCELLED, Status.FAILED):
+                item.status = Status.PENDING
+        self._update_tr_tree()
         pending = [i for i in self.tr_queue if i.status == Status.PENDING]
         if not pending:
             messagebox.showinfo("알림", "변환할 항목이 없습니다.")

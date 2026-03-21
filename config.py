@@ -194,6 +194,9 @@ class TRItem:
     # v5.1: URL-to-subtitle
     source_url: str = ""              # 원본 YouTube URL
     temp_file: bool = False           # 자막 생성 후 오디오 파일 삭제 여부
+    # v5.1: resume support
+    partial_segments: list = field(default_factory=list)  # 취소 시 저장된 세그먼트
+    resume_from: float = 0            # 이어서 시작할 위치 (초)
     
     def __post_init__(self):
         if not self.filename:

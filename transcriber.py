@@ -249,52 +249,60 @@ class Transcriber:
             return item.filepath
     
     def _transcribe_faster_whisper(self, audio_path: str, item: TRItem, lang: str,
-                                    file_start_time: float) -> tuple:
+                                    file_start_time: float,
+                                    resume_offset: float = 0) -> tuple:
         """faster-whisper로 변환"""
-        logger.info("Starting faster-whisper transcription: {} (lang={})", audio_path, lang)
-        self._on_log("  🎤 음성 인식 시작 (실시간)...")
-        
+        logger.info("Starting faster-whisper transcription: {} (lang={}, resume_offset={:.1f}s)",
+                     audio_path, lang, resume_offset)
+        if resume_offset > 0:
+            self._on_log(f"  🎤 음성 인식 이어서 시작 ({fmt_duration(resume_offset)}부터)...")
+        else:
+            self._on_log("  🎤 음성 인식 시작 (실시간)...")
+
         lang_param = None if lang == "auto" else lang
-        
+
         seg_generator, info = self.whisper_model.transcribe(
             audio_path,
             language=lang_param,
             beam_size=5,
             vad_filter=True
         )
-        
+
         det_lang = info.language
-        total_duration = info.duration
+        chunk_duration = info.duration
+        full_duration = item.duration if item.duration > 0 else (resume_offset + chunk_duration)
         segs = []
-        
+        prev_seg_count = len(item.partial_segments)
+
         for seg in seg_generator:
             if self._cancel:
                 break
-            
+
             segs.append({
                 'start': seg.start,
                 'end': seg.end,
                 'text': seg.text.strip()
             })
-            
-            item.segments_done = len(segs)
+
+            item.segments_done = prev_seg_count + len(segs)
             item.current_text = seg.text.strip()
-            
-            if total_duration > 0:
-                progress = seg.end / total_duration * 100
+
+            if full_duration > 0:
+                progress = (resume_offset + seg.end) / full_duration * 100
+                progress = min(progress, 100)
                 elapsed = time.time() - file_start_time
-                
+
                 item.progress = progress
                 self._on_item_progress(item, progress)
                 self._on_detail({"stage": "transcribing", "elapsed": elapsed})
-                self._on_segments(len(segs), f"{progress:.0f}%")
+                self._on_segments(item.segments_done, f"{progress:.0f}%")
                 self._on_preview(item.current_text)
-                
+
                 if len(segs) % 10 == 0:
                     eta = elapsed * (100 - progress) / progress if progress > 0 else 0
-                    self._on_log(f"  📊 {len(segs)}개 | {progress:.1f}% | ETA {fmt_duration(eta)}")
-        
-        item.segments_total = len(segs)
+                    self._on_log(f"  📊 {item.segments_done}개 | {progress:.1f}% | ETA {fmt_duration(eta)}")
+
+        item.segments_total = prev_seg_count + len(segs)
         logger.info("faster-whisper transcription done: {} segments, detected_lang={}", len(segs), det_lang)
         return segs, det_lang
 
@@ -488,28 +496,73 @@ class Transcriber:
         """단일 항목 변환"""
         logger.info("Transcribing item: {} (model={}, lang={})", item.filepath, model_name, lang)
         file_start_time = time.time()
-        
-        # 오디오 파일 준비 (구간 추출)
-        audio_path = self._prepare_audio_file(item)
-        temp_file = audio_path != item.filepath
-        
+
+        # Resume 여부 확인
+        is_resume = bool(item.partial_segments) and item.resume_from > 0
+        resume_offset = item.resume_from if is_resume else 0
+
+        if is_resume:
+            # 이어서 변환: resume_from 지점부터 오디오 추출
+            self._on_log(f"  ▶ 이어서 변환 ({fmt_duration(resume_offset)}부터, "
+                         f"{len(item.partial_segments)}개 세그먼트 보존)")
+            base_name = os.path.splitext(os.path.basename(item.filepath))[0]
+            ext = os.path.splitext(item.filepath)[1]
+            resume_path = os.path.join(tempfile.gettempdir(), f"{base_name}_resume{ext}")
+
+            if extract_audio_segment(item.filepath, resume_path, str(resume_offset), None):
+                audio_path = resume_path
+                temp_file = True
+            else:
+                self._on_log("  구간 추출 실패, 처음부터 시작")
+                item.partial_segments = []
+                item.resume_from = 0
+                is_resume = False
+                resume_offset = 0
+                audio_path = self._prepare_audio_file(item)
+                temp_file = audio_path != item.filepath
+        else:
+            # 오디오 파일 준비 (구간 추출)
+            audio_path = self._prepare_audio_file(item)
+            temp_file = audio_path != item.filepath
+
         try:
-            # 파일 길이 확인
-            item.duration = get_file_duration(audio_path)
+            # 파일 길이 확인 (전체 파일 기준, resume 시에도 원본 길이 유지)
+            if not is_resume or item.duration <= 0:
+                item.duration = get_file_duration(item.filepath)
             if item.duration > 0:
                 self._on_log(f"  파일 길이: {fmt_duration(item.duration)}")
-            
+
             # Whisper 변환
             self._on_detail({"stage": "transcribing", "elapsed": time.time() - start_time})
-            
+
             if deps.has_faster_whisper:
-                segs, det_lang = self._transcribe_faster_whisper(audio_path, item, lang, file_start_time)
+                segs, det_lang = self._transcribe_faster_whisper(
+                    audio_path, item, lang, file_start_time, resume_offset)
             else:
                 segs, det_lang = self._transcribe_openai_whisper(audio_path, item, lang, file_start_time)
-            
+
             if self._cancel:
+                # 취소 시 진행 상태 저장 (다음 재시작 때 이어서)
+                if segs:
+                    adjusted = [{'start': s['start'] + resume_offset,
+                                 'end': s['end'] + resume_offset,
+                                 'text': s['text']} for s in segs]
+                    item.partial_segments.extend(adjusted)
+                    item.resume_from = item.partial_segments[-1]['end']
+                    self._on_log(f"  ⏸ 진행 저장: {len(item.partial_segments)}개 세그먼트, "
+                                 f"{fmt_duration(item.resume_from)}까지")
                 return False
             
+            # Resume 시 세그먼트 병합
+            if is_resume:
+                adjusted = [{'start': s['start'] + resume_offset,
+                             'end': s['end'] + resume_offset,
+                             'text': s['text']} for s in segs]
+                segs = item.partial_segments + adjusted
+                item.partial_segments = []
+                item.resume_from = 0
+                self._on_log(f"  ✓ 세그먼트 병합 완료")
+
             self._on_log(f"  ✓ 언어: {det_lang}, 세그먼트: {len(segs)}개")
             
             # 화자 분리
@@ -620,8 +673,8 @@ class Transcriber:
             except Exception as e:
                 import traceback
                 full_error = traceback.format_exc()
-                logger.error("Transcription error for {}: {}", item.filepath, full_error[:500])
-                self._on_log(f"  ✗ 오류 발생:\n{full_error[:500]}")
+                logger.error("Transcription error for {}: {}", item.filepath, full_error)
+                self._on_log(f"  ✗ 오류 발생:\n{full_error}")
                 item.status = Status.FAILED
                 item.error = str(e)[:300]
                 fail_count += 1

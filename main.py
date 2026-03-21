@@ -52,9 +52,15 @@ v5.0 주요 기능:
     python main.py
 """
 
+import os
 import sys
 import tkinter as tk
 from tkinter import messagebox
+
+# .app 번들에서 PATH가 제한적이므로 Homebrew 경로 추가
+for _brew_path in ['/opt/homebrew/bin', '/usr/local/bin']:
+    if _brew_path not in os.environ.get('PATH', '') and os.path.isdir(_brew_path):
+        os.environ['PATH'] = _brew_path + ':' + os.environ.get('PATH', '')
 
 # 의존성 체크
 from dependencies import deps
