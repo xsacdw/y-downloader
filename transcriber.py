@@ -97,6 +97,71 @@ class Transcriber:
             return self.global_speaker_map[speaker_id]
         return speaker_id
     
+    def download_audio_from_url(self, url: str, save_dir: str,
+                                cookie_path: str = "") -> Optional[str]:
+        """YouTube URL에서 오디오만 다운로드 (자막 생성용)"""
+        if not deps.has_ytdlp:
+            logger.error("yt-dlp not installed, cannot download audio")
+            self._on_log("yt-dlp가 설치되지 않았습니다")
+            return None
+
+        import yt_dlp
+
+        logger.info("Downloading audio from URL: {}", url)
+        self._on_log(f"오디오 다운로드 중: {url[:60]}")
+        self._on_status("오디오 다운로드 중...")
+
+        opts = {
+            'format': 'bestaudio/best',
+            'outtmpl': os.path.join(save_dir, '%(title)s.%(ext)s'),
+            'postprocessors': [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'm4a',
+            }],
+            'quiet': True,
+            'no_warnings': True,
+        }
+
+        # .app 번들에서 ffmpeg PATH 누락 대응
+        if deps.ffmpeg_path:
+            import os.path as osp
+            opts['ffmpeg_location'] = osp.dirname(deps.ffmpeg_path)
+
+        if cookie_path and os.path.isfile(cookie_path):
+            opts['cookiefile'] = cookie_path
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                if not info:
+                    return None
+
+                title = info.get('title', 'audio')
+                base_path = ydl.prepare_filename(info)
+                audio_path = os.path.splitext(base_path)[0] + '.m4a'
+
+                if os.path.exists(audio_path):
+                    logger.info("Audio downloaded: {}", audio_path)
+                    self._on_log(f"오디오 다운로드 완료: {title}")
+                    return audio_path
+
+                # fallback: check for other audio extensions
+                for ext in ['.webm', '.opus', '.ogg', '.mp3']:
+                    fallback = os.path.splitext(base_path)[0] + ext
+                    if os.path.exists(fallback):
+                        logger.info("Audio downloaded (fallback): {}", fallback)
+                        self._on_log(f"오디오 다운로드 완료: {title}")
+                        return fallback
+
+                logger.error("Audio file not found after download")
+                self._on_log("오디오 파일을 찾을 수 없습니다")
+                return None
+
+        except Exception as e:
+            logger.error("Audio download failed: {}", str(e)[:200])
+            self._on_log(f"오디오 다운로드 실패: {str(e)[:100]}")
+            return None
+
     def _load_whisper_model(self, model_name: str) -> bool:
         """Whisper 모델 로드"""
         if self.whisper_model and self.whisper_name == model_name:
@@ -565,6 +630,15 @@ class Transcriber:
             self._on_progress((idx / total) * 100)
             self._on_preview("")
         
+        # 임시 오디오 파일 정리 (완료된 항목만 — 취소/실패는 재시작 가능하도록 보존)
+        for item in pending:
+            if item.temp_file and item.status == Status.COMPLETED and os.path.exists(item.filepath):
+                try:
+                    os.remove(item.filepath)
+                    logger.info("Temp audio file removed: {}", item.filepath)
+                except Exception as e:
+                    logger.warning("Failed to remove temp file {}: {}", item.filepath, e)
+
         total_time = time.time() - start_time
         logger.info("Transcribe queue finished: success={}, failed={}, time={:.1f}s",
                      ok_count, fail_count, total_time)

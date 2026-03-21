@@ -4,6 +4,7 @@
 의존성 체크 모듈 v5.0
 """
 
+import os
 import shutil
 
 # NOTE: We use a late-binding logger here because this module is imported
@@ -135,10 +136,17 @@ class Dependencies:
             log.debug("deep-translator not installed")
 
     def _check_ffmpeg(self):
-        """FFmpeg 체크"""
+        """FFmpeg 체크 (Homebrew 경로 포함)"""
         log = _get_logger()
-        self.has_ffmpeg = shutil.which('ffmpeg') is not None
-        log.debug("FFmpeg available: {}", self.has_ffmpeg)
+        self.ffmpeg_path = shutil.which('ffmpeg')
+        # .app 번들에서 PATH가 제한적이므로 Homebrew 경로 직접 탐색
+        if not self.ffmpeg_path:
+            for path in ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']:
+                if os.path.isfile(path):
+                    self.ffmpeg_path = path
+                    break
+        self.has_ffmpeg = self.ffmpeg_path is not None
+        log.debug("FFmpeg available: {} (path: {})", self.has_ffmpeg, self.ffmpeg_path)
 
     def _check_cloud(self):
         """클라우드 서비스 체크"""

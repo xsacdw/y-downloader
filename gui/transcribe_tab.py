@@ -14,8 +14,30 @@ def create_transcribe_tab(app):
     tab = ttk.Frame(app.notebook)
     app.notebook.add(tab, text="📝 자막 생성")
 
+    # === URL 입력 영역 ===
+    url_frame = ttk.LabelFrame(tab, text="YouTube URL → 자막", padding=10)
+    url_frame.pack(fill=tk.X, padx=10, pady=5)
+
+    url_row = ttk.Frame(url_frame)
+    url_row.pack(fill=tk.X)
+
+    ttk.Label(url_row, text="URL:").pack(side=tk.LEFT)
+    app.tr_url_entry = ttk.Entry(url_row)
+    app.tr_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+    ttk.Button(url_row, text="+ 추가",
+               command=app._add_url_to_tr_queue).pack(side=tk.LEFT, padx=2)
+
+    url_opt_row = ttk.Frame(url_frame)
+    url_opt_row.pack(fill=tk.X, pady=(5, 0))
+
+    app.tr_keep_audio = tk.BooleanVar(value=False)
+    ttk.Checkbutton(url_opt_row, text="오디오 파일 보관",
+                    variable=app.tr_keep_audio).pack(side=tk.LEFT, padx=5)
+    app.tr_url_status = ttk.Label(url_opt_row, text="", foreground="gray")
+    app.tr_url_status.pack(side=tk.LEFT, padx=10)
+
     # === 파일 선택 영역 ===
-    file_frame = ttk.LabelFrame(tab, text="파일 선택", padding=10)
+    file_frame = ttk.LabelFrame(tab, text="로컬 파일 선택", padding=10)
     file_frame.pack(fill=tk.X, padx=10, pady=5)
 
     file_row = ttk.Frame(file_frame)
@@ -178,5 +200,16 @@ def create_transcribe_tab(app):
                                        style='green.Horizontal.TProgressbar')
     app.tr_progress.pack(fill=tk.X, padx=10, pady=5)
 
-    # Enter 키 바인딩
+    # URL 입력란 Enter 바인딩
+    app.tr_url_entry.bind('<Return>', app._add_url_to_tr_queue)
+
+    # 대기열 트리뷰 키 바인딩
+    app.tr_tree.bind('<Return>', lambda e: app._start_transcribe())
+    app.tr_tree.bind('<Delete>', app._on_tr_tree_delete)
+    app.tr_tree.bind('<BackSpace>', app._on_tr_tree_delete)
+
+    # Esc 중지 바인딩 (탭 전체)
+    tab.bind_all('<Escape>', lambda e: app._stop_transcribe())
+
+    # 기존 글로벌 Enter 바인딩
     tab.bind_all('<Return>', app._on_global_enter)

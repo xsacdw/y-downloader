@@ -99,6 +99,11 @@ def create_download_tab(app):
     app.dl_tree.tag_configure('failed', foreground=Config.COLORS['err'])
     app.dl_tree.tag_configure('active', foreground=Config.COLORS['info'])
 
+    # 대기열 트리뷰 키 바인딩
+    app.dl_tree.bind('<Return>', lambda e: app._start_download())
+    app.dl_tree.bind('<Delete>', app._on_dl_tree_delete)
+    app.dl_tree.bind('<BackSpace>', app._on_dl_tree_delete)
+
     # 대기열 버튼
     queue_btn_row = ttk.Frame(tab)
     queue_btn_row.pack(fill=tk.X, padx=10, pady=5)

@@ -331,7 +331,11 @@ class Downloader:
             'quiet': True,
             'no_warnings': True,
         }
-        
+
+        # .app 번들에서 ffmpeg PATH 누락 대응
+        if deps.ffmpeg_path:
+            opts['ffmpeg_location'] = os.path.dirname(deps.ffmpeg_path)
+
         # MP3 변환 설정
         if is_mp3:
             opts['postprocessors'] = [{

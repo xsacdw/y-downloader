@@ -298,11 +298,32 @@ class App:
         widget = event.widget
         if isinstance(widget, (ttk.Entry, tk.Entry, ttk.Combobox)):
             return
+        # Treeview에서 Enter 시 해당 트리뷰 바인딩이 처리하므로 스킵
+        if isinstance(widget, ttk.Treeview):
+            return
         current_tab = self.notebook.index(self.notebook.select())
         if current_tab == 2:
             self._start_transcribe()
         elif current_tab == 0:
             self._start_download()
+
+    def _on_tr_tree_delete(self, event=None):
+        """자막 대기열 선택 항목 삭제 (Delete/BackSpace 키)"""
+        selection = self.tr_tree.selection()
+        if not selection:
+            return
+        count = len(selection)
+        if messagebox.askyesno("삭제 확인", f"선택한 {count}개 항목을 삭제하시겠습니까?"):
+            self._remove_selected_tr()
+
+    def _on_dl_tree_delete(self, event=None):
+        """다운로드 대기열 선택 항목 삭제 (Delete/BackSpace 키)"""
+        selection = self.dl_tree.selection()
+        if not selection:
+            return
+        count = len(selection)
+        if messagebox.askyesno("삭제 확인", f"선택한 {count}개 항목을 삭제하시겠습니까?"):
+            self._remove_selected_dl()
 
     # ========== 다운로드 기능 ==========
 
@@ -401,7 +422,12 @@ class App:
         if self.downloader:
             self.downloader.cancel()
         self.is_downloading = False
-        self._update_status("중지됨")
+        for item in self.dl_queue:
+            if item.status in (Status.CANCELLED, Status.DOWNLOADING):
+                item.status = Status.PENDING
+                item.progress = 0
+        self._update_dl_tree()
+        self._update_status("중지됨 — ▶ 시작 또는 Enter로 재개")
 
     def _on_download_complete(self, ok: int, fail: int):
         def _complete_on_main():
@@ -526,6 +552,62 @@ class App:
 
     # ========== 자막 생성 기능 ==========
 
+    def _add_url_to_tr_queue(self, event=None):
+        """YouTube URL에서 오디오를 다운로드하여 자막 대기열에 추가"""
+        url = self.tr_url_entry.get().strip()
+        if not url:
+            return
+        if not (url.startswith('http://') or url.startswith('https://')):
+            messagebox.showwarning("경고", "유효한 URL을 입력하세요.")
+            return
+
+        # 저장 경로 선택 다이얼로그
+        default_dir = self.settings.get('save_path', str(Path.home() / "Downloads"))
+        save_dir = filedialog.askdirectory(
+            title="자막 및 오디오 저장 위치 선택",
+            initialdir=default_dir
+        )
+        if not save_dir:
+            return
+
+        keep_audio = self.tr_keep_audio.get()
+        cookie_path = self.settings.get('cookie_path', '')
+
+        self.tr_url_entry.delete(0, tk.END)
+        self.tr_url_status.configure(text="오디오 다운로드 중...", foreground="blue")
+
+        def download_and_add():
+            transcriber = Transcriber(
+                save_path=save_dir,
+                on_log=self._log,
+                on_status=self._update_status
+            )
+            audio_path = transcriber.download_audio_from_url(url, save_dir, cookie_path)
+
+            def add_on_main():
+                if audio_path and os.path.exists(audio_path):
+                    item = TRItem(filepath=audio_path)
+                    item.source_url = url
+                    item.temp_file = not keep_audio
+                    item.start_time = self.tr_start_time.get().strip() or None
+                    item.end_time = self.tr_end_time.get().strip() or None
+                    self.tr_queue.append(item)
+                    self._update_tr_tree()
+                    self.tr_url_status.configure(
+                        text=f"추가됨: {os.path.basename(audio_path)[:40]}",
+                        foreground="green"
+                    )
+                    self._log(f"URL → 자막 대기열 추가: {os.path.basename(audio_path)}")
+                    # 자동으로 자막 생성 시작
+                    if not self.is_transcribing:
+                        self.root.after(500, self._start_transcribe)
+                else:
+                    self.tr_url_status.configure(text="다운로드 실패", foreground="red")
+
+            self.root.after(0, add_on_main)
+
+        threading.Thread(target=download_and_add, daemon=True).start()
+
     def _select_tr_files(self):
         filetypes = [
             ("미디어 파일", " ".join(f"*{ext}" for ext in Config.SUPPORTED_EXT)),
@@ -616,7 +698,14 @@ class App:
         if self.transcriber:
             self.transcriber.cancel()
         self.is_transcribing = False
-        self._update_status("중지됨")
+        # 취소/진행중 항목을 대기 상태로 리셋 → 재시작 가능
+        for item in self.tr_queue:
+            if item.status in (Status.CANCELLED, Status.TRANSCRIBING,
+                               Status.DIARIZING, Status.TRANSLATING):
+                item.status = Status.PENDING
+                item.progress = 0
+        self._update_tr_tree()
+        self._update_status("중지됨 — ▶ 시작 또는 Enter로 재개")
 
     def _unload_models(self):
         if self.transcriber:

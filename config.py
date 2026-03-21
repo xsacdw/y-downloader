@@ -191,6 +191,9 @@ class TRItem:
     start_time: Optional[str] = None  # 시작 시간
     end_time: Optional[str] = None    # 종료 시간
     speaker_map: Dict[str, str] = field(default_factory=dict)  # 화자 이름 매핑
+    # v5.1: URL-to-subtitle
+    source_url: str = ""              # 원본 YouTube URL
+    temp_file: bool = False           # 자막 생성 후 오디오 파일 삭제 여부
     
     def __post_init__(self):
         if not self.filename:

@@ -1,14 +1,15 @@
 #!/bin/bash
 # YouTube Downloader - macOS App Launcher
-# Navigates to the project directory and launches main.py
+# Uses hardcoded project path for reliability
 
-DIR="$(cd "$(dirname "$(dirname "$(dirname "$(dirname "$0")")")")" && pwd)"
-cd "$DIR"
+# Project directory (absolute path)
+PROJECT_DIR="/Users/junseong/Downloads/04. Project/04-15. youtube_downloader"
 
-# Activate virtual environment if exists
-if [ -d "venv" ]; then
-    source venv/bin/activate
+cd "$PROJECT_DIR"
+
+# Use venv python directly to avoid system Python fallback
+if [ -x "$PROJECT_DIR/venv/bin/python3" ]; then
+    exec "$PROJECT_DIR/venv/bin/python3" main.py
+else
+    exec python3 main.py
 fi
-
-# Run the application
-exec python3 main.py
