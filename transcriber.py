@@ -60,6 +60,7 @@ class Transcriber:
         self.whisper_model = None
         self.whisper_name = None
         self.diar_pipe = None
+        self._active_backend = None  # "mlx", "faster", or "openai"
 
         # 전역 화자 이름 매핑 로드
         self.global_speaker_map = json_load(Config.SPEAKER_MAP_FILE, {})
@@ -74,14 +75,16 @@ class Transcriber:
         self.whisper_model = None
         self.whisper_name = None
         self.diar_pipe = None
-        
+        self._active_backend = None
+
         import gc
         gc.collect()
     
     def get_model_status(self) -> str:
         """모델 로드 상태 반환"""
         if self.whisper_model:
-            return f"Whisper 모델: {self.whisper_name} (로드됨)"
+            backend = f" [{self._active_backend}]" if self._active_backend else ""
+            return f"Whisper 모델: {self.whisper_name}{backend} (로드됨)"
         return "Whisper 모델: 로드되지 않음"
     
     def save_speaker_map(self, speaker_map: Dict[str, str]):
@@ -162,21 +165,43 @@ class Transcriber:
             self._on_log(f"오디오 다운로드 실패: {str(e)[:100]}")
             return None
 
-    def _load_whisper_model(self, model_name: str) -> bool:
-        """Whisper 모델 로드"""
+    def _load_whisper_model(self, model_key: str) -> bool:
+        """Load Whisper model from preset key"""
+        from config import WHISPER_MODELS, DEFAULT_WHISPER_MODEL
+        preset = WHISPER_MODELS.get(model_key)
+        if not preset:
+            logger.info("Unknown model key '{}', using default '{}'",
+                         model_key, DEFAULT_WHISPER_MODEL)
+            model_key = DEFAULT_WHISPER_MODEL
+            preset = WHISPER_MODELS[model_key]
+
+        # Resolve model name + backend for this specific model
+        if deps.has_mlx_whisper and preset.get("mlx_repo"):
+            model_name = preset["mlx_repo"]
+            self._active_backend = "mlx"
+        elif deps.has_faster_whisper:
+            model_name = preset["faster_name"]
+            self._active_backend = "faster"
+        else:
+            model_name = preset["openai_name"]
+            self._active_backend = "openai"
+
         if self.whisper_model and self.whisper_name == model_name:
             logger.debug("Whisper model '{}' already loaded", model_name)
             return True
 
-        logger.info("Loading Whisper model: {} (backend={})", model_name, deps.whisper_backend)
-        self._on_status(f"모델 로딩 ({model_name})...")
+        logger.info("Loading Whisper model: {} (backend={})", model_name, self._active_backend)
+        self._on_status(f"모델 로딩 ({model_key})...")
         self._on_detail({"stage": "loading", "elapsed": 0})
-        self._on_log(f"Whisper 로딩: {model_name} [{deps.whisper_backend}]")
+        self._on_log(f"Whisper 로딩: {model_key} [{self._active_backend}]")
 
         load_start = time.time()
 
         try:
-            if deps.has_faster_whisper:
+            if self._active_backend == "mlx":
+                # mlx-whisper: transcribe() auto-loads, store repo path
+                self.whisper_model = model_name
+            elif self._active_backend == "faster":
                 device = "cuda" if deps.has_cuda else "cpu"
                 compute = "float16" if deps.has_cuda else "int8"
                 logger.debug("faster-whisper: device={}, compute_type={}", device, compute)
@@ -336,7 +361,39 @@ class Transcriber:
 
         logger.info("openai-whisper transcription done: {} segments, detected_lang={}", len(segs), det_lang)
         return segs, det_lang
-    
+
+    def _transcribe_mlx_whisper(self, audio_path: str, item: TRItem, lang: str,
+                                 file_start_time: float) -> tuple:
+        """mlx-whisper batch transcription (Apple Silicon optimized)"""
+        import mlx_whisper
+
+        logger.info("Starting mlx-whisper transcription: {} (lang={})", audio_path, lang)
+        self._on_log("  음성 인식 시작 (MLX)...")
+        lang_param = None if lang == "auto" else lang
+
+        result = mlx_whisper.transcribe(
+            audio_path,
+            path_or_hf_repo=self.whisper_name,
+            language=lang_param,
+        )
+
+        det_lang = result.get('language', lang or '?')
+        segs = []
+        for s in result.get('segments', []):
+            segs.append({
+                'start': s['start'],
+                'end': s['end'],
+                'text': s['text'].strip()
+            })
+
+        item.segments_total = len(segs)
+        item.progress = 100
+        self._on_item_progress(item, 100)
+        self._on_segments(len(segs), len(segs))
+
+        logger.info("mlx-whisper transcription done: {} segments, detected_lang={}", len(segs), det_lang)
+        return segs, det_lang
+
     def _do_diarization(self, audio_path: str, item: TRItem, start_time: float) -> Optional[List]:
         """화자 분리 수행"""
         if not self.diar_pipe:
@@ -501,6 +558,15 @@ class Transcriber:
         is_resume = bool(item.partial_segments) and item.resume_from > 0
         resume_offset = item.resume_from if is_resume else 0
 
+        # MLX backend does not support resume (batch mode)
+        if is_resume and self._active_backend == "mlx":
+            logger.warning("MLX backend does not support resume, restarting from beginning")
+            self._on_log("  MLX 백엔드는 이어서 변환을 지원하지 않습니다. 처음부터 시작합니다.")
+            item.partial_segments = []
+            item.resume_from = 0
+            is_resume = False
+            resume_offset = 0
+
         if is_resume:
             # 이어서 변환: resume_from 지점부터 오디오 추출
             self._on_log(f"  ▶ 이어서 변환 ({fmt_duration(resume_offset)}부터, "
@@ -535,11 +601,16 @@ class Transcriber:
             # Whisper 변환
             self._on_detail({"stage": "transcribing", "elapsed": time.time() - start_time})
 
-            if deps.has_faster_whisper:
+            # 3-way dispatch via _active_backend (set per-model in _load_whisper_model)
+            if self._active_backend == "mlx":
+                segs, det_lang = self._transcribe_mlx_whisper(
+                    audio_path, item, lang, file_start_time)
+            elif self._active_backend == "faster":
                 segs, det_lang = self._transcribe_faster_whisper(
                     audio_path, item, lang, file_start_time, resume_offset)
             else:
-                segs, det_lang = self._transcribe_openai_whisper(audio_path, item, lang, file_start_time)
+                segs, det_lang = self._transcribe_openai_whisper(
+                    audio_path, item, lang, file_start_time)
 
             if self._cancel:
                 # 취소 시 진행 상태 저장 (다음 재시작 때 이어서)
