@@ -397,6 +397,41 @@ class TestSearchResult:
         expected = f"{'A' * 100} - Ch (1:00)"
         assert str(sr) == expected
 
+# ---------------------------------------------------------------------------
+# WHISPER_MODELS presets
+# ---------------------------------------------------------------------------
+class TestWhisperModels:
+    """WHISPER_MODELS 프리셋 검증"""
+
+    def test_whisper_models_has_required_keys(self):
+        from config import WHISPER_MODELS
+        assert "large-v3-turbo" in WHISPER_MODELS
+        assert "large-v3" in WHISPER_MODELS
+        assert "medium-ko" in WHISPER_MODELS
+
+    def test_whisper_model_presets_have_required_fields(self):
+        from config import WHISPER_MODELS
+        for key, preset in WHISPER_MODELS.items():
+            assert "label" in preset
+            assert "mlx_repo" in preset  # can be None
+            assert "faster_name" in preset
+            assert "openai_name" in preset
+
+    def test_default_whisper_model_exists(self):
+        from config import WHISPER_MODELS, DEFAULT_WHISPER_MODEL
+        assert DEFAULT_WHISPER_MODEL in WHISPER_MODELS
+
+    def test_medium_ko_has_no_mlx_repo(self):
+        from config import WHISPER_MODELS
+        assert WHISPER_MODELS["medium-ko"]["mlx_repo"] is None
+        assert WHISPER_MODELS["medium-ko"]["faster_name"] is not None
+        assert WHISPER_MODELS["medium-ko"]["openai_name"] is not None
+
+    def test_default_is_large_v3_turbo(self):
+        from config import DEFAULT_WHISPER_MODEL
+        assert DEFAULT_WHISPER_MODEL == "large-v3-turbo"
+
+
     def test_creation_with_all_fields(self):
         sr = SearchResult(
             url="https://youtube.com/watch?v=abc",

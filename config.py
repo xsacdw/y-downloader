@@ -108,6 +108,31 @@ class Config:
     CLOUD_SERVICES = ["없음", "Google Drive", "Dropbox"]
 
 
+# Whisper model presets (curated list)
+WHISPER_MODELS = {
+    "large-v3-turbo": {
+        "label": "Large V3 Turbo (권장)",
+        "mlx_repo": "mlx-community/whisper-large-v3-turbo",
+        "faster_name": "large-v3-turbo",
+        "openai_name": "large-v3-turbo",
+    },
+    "large-v3": {
+        "label": "Large V3 (정확도 우선)",
+        "mlx_repo": "mlx-community/whisper-large-v3-mlx",
+        "faster_name": "large-v3",
+        "openai_name": "large-v3",
+    },
+    "medium-ko": {
+        "label": "Medium KO (한국어 특화)",
+        "mlx_repo": None,
+        "faster_name": "seastar105/whisper-medium-ko-zeroth",
+        "openai_name": "seastar105/whisper-medium-ko-zeroth",
+    },
+}
+
+DEFAULT_WHISPER_MODEL = "large-v3-turbo"
+
+
 class Status(Enum):
     """작업 상태"""
     PENDING = "대기"
