@@ -112,6 +112,13 @@ class App:
     def _setup_dnd(self):
         if deps.has_tkdnd:
             try:
+                # Add tkinterdnd2's bundled tkdnd to Tcl's search path
+                import tkinterdnd2, platform
+                tkdnd_dir = os.path.join(os.path.dirname(tkinterdnd2.__file__), 'tkdnd')
+                arch = 'osx-arm64' if platform.machine() == 'arm64' else 'osx-x64'
+                tkdnd_platform = os.path.join(tkdnd_dir, arch)
+                if os.path.isdir(tkdnd_platform):
+                    self.root.tk.eval(f'lappend auto_path {{{tkdnd_platform}}}')
                 self.root.tk.eval('package require tkdnd')
                 self.dnd_enabled = True
                 logger.info("DnD setup: enabled")
