@@ -45,6 +45,13 @@ class App:
         # 설정 로드
         self.settings = json_load(Config.CONFIG_FILE, self._default_settings())
 
+        # Migrate old whisper model names to new presets
+        from config import WHISPER_MODELS, DEFAULT_WHISPER_MODEL
+        if self.settings.get('whisper_model') not in WHISPER_MODELS:
+            old = self.settings.get('whisper_model', '')
+            self.settings['whisper_model'] = DEFAULT_WHISPER_MODEL
+            logger.info("Migrated whisper_model '{}' → '{}'", old, DEFAULT_WHISPER_MODEL)
+
         # 테마 적용
         self.current_theme = self.settings.get('theme', 'system')
         apply_theme(self.root, self.current_theme)
@@ -89,7 +96,7 @@ class App:
             'quality': '1080p',
             'skip_existing': True,
             'auto_subtitle': False,
-            'whisper_model': 'base',
+            'whisper_model': 'large-v3-turbo',
             'language': 'auto',
             'output_formats': ['SRT'],
             'include_timestamp': True,
@@ -683,7 +690,14 @@ class App:
             on_speakers_detected=self._on_speakers_detected
         )
 
-        model_name = self.tr_model.get()
+        # Convert displayed label to model key
+        from config import WHISPER_MODELS, DEFAULT_WHISPER_MODEL
+        _tr_label = self.tr_model.get()
+        model_name = DEFAULT_WHISPER_MODEL
+        for _k, _p in WHISPER_MODELS.items():
+            if _p["label"] == _tr_label:
+                model_name = _k
+                break
         inc_timestamp = self.tr_timestamp.get()
         do_diarization = self.tr_diarization.get()
         do_translation = self.tr_translation.get()
@@ -1003,7 +1017,15 @@ class App:
         self.settings['quality'] = self.dl_quality.get()
         self.settings['skip_existing'] = self.dl_skip_existing.get()
         self.settings['auto_subtitle'] = self.dl_auto_subtitle.get()
-        self.settings['whisper_model'] = self.tr_model.get()
+        # Convert displayed label back to model key for storage
+        from config import WHISPER_MODELS, DEFAULT_WHISPER_MODEL
+        _label = self.tr_model.get()
+        _model_key = DEFAULT_WHISPER_MODEL
+        for _k, _p in WHISPER_MODELS.items():
+            if _p["label"] == _label:
+                _model_key = _k
+                break
+        self.settings['whisper_model'] = _model_key
         self.settings['language'] = self.tr_lang.get()
         self.settings['output_formats'] = [fmt for fmt, var in self.tr_formats.items() if var.get()]
         self.settings['include_timestamp'] = self.tr_timestamp.get()

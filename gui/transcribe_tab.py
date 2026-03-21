@@ -5,7 +5,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from config import Config
+from config import Config, WHISPER_MODELS, DEFAULT_WHISPER_MODEL
 from dependencies import deps
 
 
@@ -78,9 +78,13 @@ def create_transcribe_tab(app):
     model_row.pack(fill=tk.X, pady=2)
 
     ttk.Label(model_row, text="Whisper 모델:").pack(side=tk.LEFT)
-    models = ['tiny', 'base', 'small', 'medium', 'large', 'large-v2', 'large-v3']
-    app.tr_model = ttk.Combobox(model_row, values=models, width=12, state='readonly')
-    app.tr_model.set(app.settings.get('whisper_model', 'base'))
+    model_labels = [v["label"] for v in WHISPER_MODELS.values()]
+    app.tr_model = ttk.Combobox(model_row, values=model_labels, width=25, state='readonly')
+    saved_key = app.settings.get('whisper_model', DEFAULT_WHISPER_MODEL)
+    if saved_key in WHISPER_MODELS:
+        app.tr_model.set(WHISPER_MODELS[saved_key]["label"])
+    else:
+        app.tr_model.set(WHISPER_MODELS[DEFAULT_WHISPER_MODEL]["label"])
     app.tr_model.pack(side=tk.LEFT, padx=5)
 
     ttk.Label(model_row, text="언어:").pack(side=tk.LEFT, padx=(20, 0))
