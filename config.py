@@ -108,6 +108,31 @@ class Config:
     CLOUD_SERVICES = ["없음", "Google Drive", "Dropbox"]
 
 
+# Whisper model presets (curated list)
+WHISPER_MODELS = {
+    "large-v3-turbo": {
+        "label": "Large V3 Turbo (권장)",
+        "mlx_repo": "mlx-community/whisper-large-v3-turbo",
+        "faster_name": "large-v3-turbo",
+        "openai_name": "large-v3-turbo",
+    },
+    "large-v3": {
+        "label": "Large V3 (정확도 우선)",
+        "mlx_repo": "mlx-community/whisper-large-v3-mlx",
+        "faster_name": "large-v3",
+        "openai_name": "large-v3",
+    },
+    "medium-ko": {
+        "label": "Medium KO (한국어 특화)",
+        "mlx_repo": None,
+        "faster_name": "seastar105/whisper-medium-ko-zeroth",
+        "openai_name": "seastar105/whisper-medium-ko-zeroth",
+    },
+}
+
+DEFAULT_WHISPER_MODEL = "large-v3-turbo"
+
+
 class Status(Enum):
     """작업 상태"""
     PENDING = "대기"
@@ -191,6 +216,12 @@ class TRItem:
     start_time: Optional[str] = None  # 시작 시간
     end_time: Optional[str] = None    # 종료 시간
     speaker_map: Dict[str, str] = field(default_factory=dict)  # 화자 이름 매핑
+    # v5.1: URL-to-subtitle
+    source_url: str = ""              # 원본 YouTube URL
+    temp_file: bool = False           # 자막 생성 후 오디오 파일 삭제 여부
+    # v5.1: resume support
+    partial_segments: list = field(default_factory=list)  # 취소 시 저장된 세그먼트
+    resume_from: float = 0            # 이어서 시작할 위치 (초)
     
     def __post_init__(self):
         if not self.filename:
