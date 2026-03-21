@@ -65,24 +65,48 @@ class Dependencies:
             log.debug("yt-dlp not installed")
 
     def _check_whisper(self):
-        """Whisper 체크 (faster-whisper 우선)"""
+        """Whisper check (mlx-whisper > faster-whisper > openai-whisper)"""
         log = _get_logger()
+        self.has_mlx_whisper = False
         self.has_faster_whisper = False
         self.has_whisper = False
         self.whisper_version = None
         self.whisper_backend = None
         self.whisper_model_class = None
 
+        # 1) mlx-whisper (Apple Silicon only)
+        import platform
+        is_apple_silicon = (platform.system() == 'Darwin'
+                            and platform.machine() == 'arm64')
+        if is_apple_silicon:
+            try:
+                import mlx_whisper
+                self.has_mlx_whisper = True
+                self.has_whisper = True
+                self.whisper_backend = "mlx-whisper"
+                self.whisper_version = getattr(mlx_whisper, '__version__', 'unknown')
+                log.debug("mlx-whisper found: version {}", self.whisper_version)
+            except ImportError:
+                log.debug("mlx-whisper not installed (Apple Silicon detected)")
+
+        # 2) faster-whisper (also loaded as fallback for models without MLX repo)
         try:
             from faster_whisper import WhisperModel
             import faster_whisper
             self.has_faster_whisper = True
-            self.has_whisper = True
-            self.whisper_backend = "faster-whisper"
-            self.whisper_version = getattr(faster_whisper, '__version__', 'unknown')
+            if not self.has_mlx_whisper:
+                self.has_whisper = True
+                self.whisper_backend = "faster-whisper"
+            self.whisper_version = self.whisper_version or getattr(
+                faster_whisper, '__version__', 'unknown')
             self.whisper_model_class = WhisperModel
-            log.debug("faster-whisper found: version {}", self.whisper_version)
+            log.debug("faster-whisper found: version {}",
+                      getattr(faster_whisper, '__version__', 'unknown'))
         except ImportError:
+            log.debug("faster-whisper not installed")
+
+        # 3) openai-whisper (fallback)
+        if not self.has_whisper:
             try:
                 import whisper
                 self.has_whisper = True
@@ -185,10 +209,14 @@ class Dependencies:
         """의존성 상태 텍스트 반환"""
         import sys
 
+        whisper_line = f"Whisper: {self.whisper_version or '미설치'} ({self.whisper_backend or 'N/A'})"
+        if self.has_mlx_whisper:
+            whisper_line += " | MLX: ✓"
+
         lines = [
             f"Python: {sys.version.split()[0]}",
             f"yt-dlp: {self.ytdlp_version or '미설치'}",
-            f"Whisper: {self.whisper_version or '미설치'} ({self.whisper_backend or 'N/A'})",
+            whisper_line,
             f"FFmpeg: {'✓' if self.has_ffmpeg else '✗'}",
             f"화자분리: {'✓' if self.has_diarization else '✗'}",
             f"번역: {'✓' if self.has_translator else '✗'}",
