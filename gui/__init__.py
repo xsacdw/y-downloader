@@ -1252,13 +1252,17 @@ class App:
                 self.save_path_entry.insert(0, scrape_path)
 
         count = 0
-        for item_id in self._scrape_checked:
-            vals = self.scrape_tree.item(item_id, "values")
-            title = vals[1]
-            url = vals[3]
-            if url:
-                self.dl_queue.append(DLItem(url=url, title=title))
-                count += 1
+        # Iterate tree in display order to preserve numbering
+        for section_id in self.scrape_tree.get_children():
+            for item_id in self.scrape_tree.get_children(section_id):
+                if item_id not in self._scrape_checked:
+                    continue
+                vals = self.scrape_tree.item(item_id, "values")
+                title = vals[1]
+                url = vals[3]
+                if url:
+                    self.dl_queue.append(DLItem(url=url, title=title))
+                    count += 1
 
         if count:
             self._update_dl_tree()
