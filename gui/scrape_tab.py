@@ -83,6 +83,20 @@ def create_scrape_tab(app):
     app._scrape_sections = []  # Current scraped data
     app._scrape_cancel_event = None
 
+    # === 저장 경로 ===
+    path_frame = ttk.LabelFrame(tab, text="다운로드 폴더", padding=5)
+    path_frame.pack(fill=tk.X, padx=10, pady=2)
+
+    path_row = ttk.Frame(path_frame)
+    path_row.pack(fill=tk.X)
+
+    app.scrape_save_path = ttk.Entry(path_row)
+    app.scrape_save_path.insert(0, app.settings.get('save_path', ''))
+    app.scrape_save_path.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+
+    ttk.Button(path_row, text="찾아보기",
+               command=app._browse_scrape_save_path).pack(side=tk.LEFT)
+
     # === 하단 버튼 ===
     action_row = ttk.Frame(tab)
     action_row.pack(fill=tk.X, padx=10, pady=5)

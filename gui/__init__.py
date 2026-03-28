@@ -1185,12 +1185,16 @@ class App:
         self.scrape_tree.delete(*self.scrape_tree.get_children())
         self._scrape_checked.clear()
 
-        for section in sections:
-            sid = self.scrape_tree.insert("", tk.END, text="", values=("", section.title, "", ""))
+        global_idx = 1
+        for sec_idx, section in enumerate(sections, 1):
+            sec_label = f"{sec_idx}. {section.title}"
+            sid = self.scrape_tree.insert("", tk.END, text="", values=("", sec_label, "", ""))
             for item in section.items:
+                numbered_title = f"{global_idx:02d}. {item.title}"
                 iid = self.scrape_tree.insert(sid, tk.END, text="",
-                    values=("✓", item.title, item.duration or "", item.url))
+                    values=("✓", numbered_title, item.duration or "", item.url))
                 self._scrape_checked.add(iid)
+                global_idx += 1
             self.scrape_tree.item(sid, open=True)
 
     def _on_scrape_tree_click(self, event):
@@ -1227,10 +1231,25 @@ class App:
                     vals[0] = ""
                 self.scrape_tree.item(item_id, values=vals)
 
+    def _browse_scrape_save_path(self):
+        path = filedialog.askdirectory(title="다운로드 폴더 선택")
+        if path:
+            self.scrape_save_path.delete(0, tk.END)
+            self.scrape_save_path.insert(0, path)
+
     def _scrape_to_download(self):
         if not self._scrape_checked:
             messagebox.showinfo("알림", "선택된 항목이 없습니다.")
             return
+
+        # Update save_path if user specified a custom path
+        scrape_path = self.scrape_save_path.get().strip()
+        if scrape_path:
+            self.settings['save_path'] = scrape_path
+            # Sync settings tab save_path entry
+            if hasattr(self, 'save_path_entry'):
+                self.save_path_entry.delete(0, tk.END)
+                self.save_path_entry.insert(0, scrape_path)
 
         count = 0
         for item_id in self._scrape_checked:
