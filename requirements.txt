@@ -6,3 +6,5 @@ python-multipart
 slowapi
 loguru
 keyring
+beautifulsoup4
+requests
