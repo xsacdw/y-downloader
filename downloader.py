@@ -330,6 +330,8 @@ class Downloader:
             'progress_hooks': [lambda d: self._progress_hook(d, item)],
             'quiet': True,
             'no_warnings': True,
+            'restrictfilenames': False,
+            'windowsfilenames': False,
         }
 
         # .app 번들에서 ffmpeg PATH 누락 대응
