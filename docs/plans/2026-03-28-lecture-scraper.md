@@ -363,8 +363,8 @@ class LectureScraper:
                           "Chrome/131.0.0.0 Safari/537.36"
         })
 
-    def _extract_cookies(self, domain: str) -> None:
-        """Chrome에서 쿠키를 추출하여 Netscape 쿠키 파일로 저장"""
+    def _extract_cookies(self, domain: str, fallback_cookie_path: str = "") -> None:
+        """Chrome에서 쿠키를 추출하여 Netscape 쿠키 파일로 저장. 실패 시 fallback 사용."""
         try:
             from yt_dlp.cookies import extract_cookies_from_browser
             cookie_jar = extract_cookies_from_browser("chrome")
@@ -382,17 +382,30 @@ class LectureScraper:
             self._session.cookies.update(cookie_jar)
             logger.info("Cookies extracted to {}", path)
         except Exception as e:
-            logger.error("Cookie extraction failed: {}", e)
-            raise ScraperError(
-                "Chrome 쿠키 추출 실패. Chrome에서 해당 사이트에 로그인했는지 확인하세요.\n"
-                f"오류: {e}"
-            )
+            logger.warning("Chrome cookie extraction failed: {}", e)
+            # Fallback: use existing cookie file from settings
+            if fallback_cookie_path and os.path.isfile(fallback_cookie_path):
+                logger.info("Falling back to existing cookie file: {}", fallback_cookie_path)
+                self._cookie_path = fallback_cookie_path
+                mcj = MozillaCookieJar(fallback_cookie_path)
+                mcj.load(ignore_discard=True, ignore_expires=True)
+                self._session.cookies.update(mcj)
+            else:
+                raise ScraperError(
+                    "Chrome 쿠키 추출 실패. Chrome에서 해당 사이트에 로그인했는지 확인하세요.\n"
+                    "또는 설정 탭에서 쿠키 파일 경로를 직접 지정하세요.\n"
+                    f"오류: {e}"
+                )
 
-    def scrape(self, url: str, cancel_event: Optional[threading.Event] = None):
+    def scrape(self, url: str, cancel_event: Optional[threading.Event] = None,
+               fallback_cookie_path: str = ""):
         """URL에서 강의 목록 추출"""
         # Import parsers (triggers auto-registration)
-        import site_parsers.pudufu  # noqa: F401
-        from site_parsers import get_parser, LectureSection
+        try:
+            import site_parsers.pudufu  # noqa: F401
+        except ImportError:
+            pass
+        from site_parsers import get_parser
 
         parser = get_parser(url)
         if parser is None:
@@ -402,7 +415,7 @@ class LectureScraper:
             return []
 
         # Extract cookies
-        self._extract_cookies(url)
+        self._extract_cookies(url, fallback_cookie_path=fallback_cookie_path)
 
         if cancel_event and cancel_event.is_set():
             return []
@@ -632,13 +645,18 @@ Add handler methods to the App class (at the end, before `_on_close`):
         def run():
             scraper = LectureScraper()
             try:
-                sections = scraper.scrape(url, self._scrape_cancel_event)
+                existing_cookie = self.settings.get('cookie_path', '')
+                sections = scraper.scrape(url, self._scrape_cancel_event,
+                                          fallback_cookie_path=existing_cookie)
                 cookie_path = scraper.get_cookie_path()
 
                 def on_done():
                     self._scrape_sections = sections
                     if cookie_path:
                         self.settings['cookie_path'] = cookie_path
+                        # Sync the settings tab cookie_path entry widget
+                        self.cookie_path_entry.delete(0, tk.END)
+                        self.cookie_path_entry.insert(0, cookie_path)
                     self._populate_scrape_tree(sections)
                     total = sum(len(s.items) for s in sections)
                     self.scrape_info_label.config(text=f"{len(sections)}개 섹션, {total}개 강의")
