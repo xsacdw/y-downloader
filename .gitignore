@@ -45,3 +45,5 @@ downloads/
 *.m4a
 *.srt
 *.vtt
+tests/fixtures/pudufu_sample.html
+tests/fixtures/pudufu_sample.html
