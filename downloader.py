@@ -322,10 +322,18 @@ class Downloader:
 
         logger.info("Download started: url={}, quality={}", item.url, quality)
         is_mp3 = quality == 'MP3'
-        
+
+        # 파일명 결정: item.title이 있으면 그대로 사용 (강의 사이트 등)
+        if item.title and not item.title.startswith('http'):
+            from utils import sanitize_filename
+            safe_title = sanitize_filename(item.title)
+            outtmpl = os.path.join(self.save_path, f'{safe_title}.%(ext)s')
+        else:
+            outtmpl = os.path.join(self.save_path, '%(title)s.%(ext)s')
+
         # yt-dlp 옵션 설정
         opts = {
-            'outtmpl': os.path.join(self.save_path, '%(title)s.%(ext)s'),
+            'outtmpl': outtmpl,
             'format': Config.QUALITY_FORMATS.get(quality, 'best'),
             'progress_hooks': [lambda d: self._progress_hook(d, item)],
             'quiet': True,
@@ -396,7 +404,9 @@ class Downloader:
                 info = ydl.extract_info(item.url, download=True)
 
                 if info:
-                    item.title = info.get('title', item.title)[:50]
+                    # 기존 title이 없거나 URL인 경우만 yt-dlp 제목으로 갱신
+                    if not item.title or item.title.startswith('http'):
+                        item.title = info.get('title', item.title)[:50]
 
                     # 정확한 출력 파일 경로 계산
                     base_path = ydl.prepare_filename(info)
