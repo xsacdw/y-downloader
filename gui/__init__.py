@@ -28,6 +28,7 @@ from gui.download_tab import create_download_tab
 from gui.search_tab import create_search_tab
 from gui.transcribe_tab import create_transcribe_tab
 from gui.settings_tab import create_settings_tab
+from gui.scrape_tab import create_scrape_tab
 from gui.dialogs import (show_speaker_edit_dialog,
                           show_global_speaker_edit_dialog,
                           show_dropbox_auth_dialog)
@@ -247,6 +248,7 @@ class App:
         create_search_tab(self)
         create_transcribe_tab(self)
         create_settings_tab(self)
+        create_scrape_tab(self)
 
         self._bind_global_keys()
 
@@ -1117,6 +1119,153 @@ class App:
             'transcribes': [i.to_dict() for i in self.tr_queue]
         }
         json_save(Config.QUEUE_FILE, data)
+
+    # === Lecture Scraping Methods ===
+
+    def _start_scrape(self):
+        url = self.scrape_url_entry.get().strip()
+        if not url:
+            messagebox.showwarning("경고", "URL을 입력하세요.")
+            return
+
+        from lecture_scraper import LectureScraper, ScraperError
+
+        self.scrape_start_btn.config(state=tk.DISABLED)
+        self.scrape_cancel_btn.config(state=tk.NORMAL)
+        self._update_status("강의 목록 추출 중...")
+        self._scrape_cancel_event = threading.Event()
+
+        def run():
+            scraper = LectureScraper()
+            try:
+                existing_cookie = self.settings.get('cookie_path', '')
+                sections = scraper.scrape(url, self._scrape_cancel_event,
+                                          fallback_cookie_path=existing_cookie)
+                cookie_path = scraper.get_cookie_path()
+
+                def on_done():
+                    self._scrape_sections = sections
+                    if cookie_path:
+                        self.settings['cookie_path'] = cookie_path
+                        # Sync the settings tab cookie_path entry widget
+                        self.cookie_path_entry.delete(0, tk.END)
+                        self.cookie_path_entry.insert(0, cookie_path)
+                    self._populate_scrape_tree(sections)
+                    total = sum(len(s.items) for s in sections)
+                    self.scrape_info_label.config(text=f"{len(sections)}개 섹션, {total}개 강의")
+                    self._update_status(f"강의 추출 완료: {total}개")
+                    self.scrape_start_btn.config(state=tk.NORMAL)
+                    self.scrape_cancel_btn.config(state=tk.DISABLED)
+
+                self.root.after(0, on_done)
+            except ScraperError as e:
+                def on_error():
+                    messagebox.showerror("추출 실패", str(e))
+                    self._update_status("추출 실패")
+                    self.scrape_start_btn.config(state=tk.NORMAL)
+                    self.scrape_cancel_btn.config(state=tk.DISABLED)
+                self.root.after(0, on_error)
+            except Exception as e:
+                def on_error():
+                    messagebox.showerror("오류", f"예상치 못한 오류: {e}")
+                    self.scrape_start_btn.config(state=tk.NORMAL)
+                    self.scrape_cancel_btn.config(state=tk.DISABLED)
+                self.root.after(0, on_error)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _cancel_scrape(self):
+        if self._scrape_cancel_event:
+            self._scrape_cancel_event.set()
+        self.scrape_cancel_btn.config(state=tk.DISABLED)
+        self.scrape_start_btn.config(state=tk.NORMAL)
+        self._update_status("추출 취소됨")
+
+    def _populate_scrape_tree(self, sections):
+        self.scrape_tree.delete(*self.scrape_tree.get_children())
+        self._scrape_checked.clear()
+
+        for section in sections:
+            sid = self.scrape_tree.insert("", tk.END, text="", values=("", section.title, "", ""))
+            for item in section.items:
+                iid = self.scrape_tree.insert(sid, tk.END, text="",
+                    values=("✓", item.title, item.duration or "", item.url))
+                self._scrape_checked.add(iid)
+            self.scrape_tree.item(sid, open=True)
+
+    def _on_scrape_tree_click(self, event):
+        region = self.scrape_tree.identify_region(event.x, event.y)
+        if region not in ("cell", "tree"):
+            return
+        item_id = self.scrape_tree.identify_row(event.y)
+        if not item_id:
+            return
+        # Only toggle leaf items (not section headers)
+        if self.scrape_tree.get_children(item_id):
+            return
+        if item_id in self._scrape_checked:
+            self._scrape_checked.discard(item_id)
+            vals = list(self.scrape_tree.item(item_id, "values"))
+            vals[0] = ""
+            self.scrape_tree.item(item_id, values=vals)
+        else:
+            self._scrape_checked.add(item_id)
+            vals = list(self.scrape_tree.item(item_id, "values"))
+            vals[0] = "✓"
+            self.scrape_tree.item(item_id, values=vals)
+
+    def _toggle_scrape_select_all(self):
+        select = self.scrape_select_all_var.get()
+        for section_id in self.scrape_tree.get_children():
+            for item_id in self.scrape_tree.get_children(section_id):
+                vals = list(self.scrape_tree.item(item_id, "values"))
+                if select:
+                    self._scrape_checked.add(item_id)
+                    vals[0] = "✓"
+                else:
+                    self._scrape_checked.discard(item_id)
+                    vals[0] = ""
+                self.scrape_tree.item(item_id, values=vals)
+
+    def _scrape_to_download(self):
+        if not self._scrape_checked:
+            messagebox.showinfo("알림", "선택된 항목이 없습니다.")
+            return
+
+        count = 0
+        for item_id in self._scrape_checked:
+            vals = self.scrape_tree.item(item_id, "values")
+            title = vals[1]
+            url = vals[3]
+            if url:
+                self.dl_queue.append(DLItem(url=url, title=title))
+                count += 1
+
+        if count:
+            self._update_dl_tree()
+            self.notebook.select(0)  # Switch to download tab
+            self._update_status(f"{count}개 항목을 다운로드 큐에 추가했습니다")
+            self._log(f"강의 스크래핑: {count}개 항목 다운로드 큐에 추가")
+
+    def _scrape_export(self):
+        if not self._scrape_sections:
+            messagebox.showinfo("알림", "추출된 강의 목록이 없습니다.")
+            return
+
+        path = filedialog.asksaveasfilename(
+            title="강의 목록 저장",
+            defaultextension=".txt",
+            filetypes=[("텍스트 파일", "*.txt"), ("CSV 파일", "*.csv")]
+        )
+        if not path:
+            return
+
+        from lecture_scraper import LectureScraper
+        fmt = "csv" if path.endswith(".csv") else "txt"
+        scraper = LectureScraper()
+        scraper.export_to_file(self._scrape_sections, path, fmt=fmt)
+        self._update_status(f"강의 목록 저장 완료: {path}")
+        messagebox.showinfo("완료", f"저장 완료: {os.path.basename(path)}")
 
     def _on_close(self):
         if self.is_downloading and self.downloader:
