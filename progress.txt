@@ -1,0 +1,24 @@
+## [2026-03-21] Task 1: Model Presets in config.py
+- **Status:** Completed
+- **Files:** config.py, tests/test_config.py
+- **Learnings:** WHISPER_MODELS placed at module-level (not inside Config class) for clean import
+
+## [2026-03-21] Task 2: Backend Detection in dependencies.py
+- **Status:** Completed
+- **Files:** dependencies.py
+- **Learnings:** faster-whisper always detected even when MLX is primary (needed for medium-ko fallback)
+
+## [2026-03-21] Task 3: Transcriber — MLX backend + dispatch
+- **Status:** Completed
+- **Files:** transcriber.py
+- **Learnings:** _active_backend is per-model instance var, not global — critical for medium-ko routing to faster-whisper
+
+## [2026-03-21] Task 4: GUI — combobox + settings migration
+- **Status:** Completed
+- **Files:** gui/transcribe_tab.py, gui/__init__.py
+- **Learnings:** Combobox displays labels, settings stores keys — label↔key mapping needed in both _collect_settings and _start_transcribe
+
+## [2026-03-21] Task 5: Integration verification
+- **Status:** Completed
+- **Files:** All modified files verified
+- **Learnings:** 239 tests all green, all 7 integration checks passed
