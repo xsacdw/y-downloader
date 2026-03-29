@@ -559,6 +559,14 @@ class Transcriber:
                             'text': text
                         })
 
+                        # 세그먼트별 세밀한 진행률 업데이트
+                        seg_progress = min(absolute_end / total_duration * 100, 99.9)
+                        item.progress = seg_progress
+                        item.segments_done = len(all_segs)
+                        item.current_text = text
+                        self._on_item_progress(item, seg_progress)
+                        self._on_preview(text)
+
                 # 컨텍스트 업데이트
                 if chunk_segs:
                     prev_text = " ".join(
@@ -580,17 +588,14 @@ class Transcriber:
                 mx.metal.set_cache_limit(0)
                 mx.metal.set_cache_limit(512 * 1024 * 1024)
 
-            # 진행률 업데이트
-            progress = ((chunk_idx + 1) / num_chunks) * 100
-            item.progress = progress
-            item.segments_done = len(all_segs)
+            # 청크 완료 로그 (진행률은 세그먼트별로 이미 업데이트됨)
             elapsed = time.time() - file_start_time
-            eta = elapsed * (num_chunks - chunk_idx - 1) / (chunk_idx + 1) if chunk_idx > 0 else 0
+            chunk_progress = min(chunk_end / total_duration * 100, 99.9)
+            eta = elapsed * (total_duration - chunk_end) / chunk_end if chunk_end > 0 else 0
 
-            self._on_item_progress(item, progress)
             self._on_detail({"stage": "transcribing", "elapsed": elapsed})
-            self._on_segments(len(all_segs), f"{progress:.0f}%")
-            self._on_log(f"  📊 {len(all_segs)}개 세그먼트 | {progress:.0f}% | "
+            self._on_segments(len(all_segs), f"{chunk_progress:.0f}%")
+            self._on_log(f"  📊 {len(all_segs)}개 세그먼트 | {chunk_progress:.0f}% | "
                          f"경과 {fmt_duration(elapsed)} | ETA {fmt_duration(eta)}")
 
         item.segments_total = len(all_segs)
