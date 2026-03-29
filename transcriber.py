@@ -362,14 +362,46 @@ class Transcriber:
         logger.info("openai-whisper transcription done: {} segments, detected_lang={}", len(segs), det_lang)
         return segs, det_lang
 
+    # MLX 청크 분할 임계값 (초) — 이보다 긴 오디오는 청크 분할
+    MLX_CHUNK_THRESHOLD = 600   # 10분
+    MLX_CHUNK_DURATION = 600    # 10분 단위 청크
+    MLX_CHUNK_OVERLAP = 5       # 5초 오버랩 (단어 잘림 방지)
+
     def _transcribe_mlx_whisper(self, audio_path: str, item: TRItem, lang: str,
                                  file_start_time: float) -> tuple:
-        """mlx-whisper batch transcription (Apple Silicon optimized)"""
+        """mlx-whisper batch transcription (Apple Silicon optimized)
+        
+        긴 오디오(10분+)는 자동으로 청크 분할하여 처리:
+        - 메모리 안정성 확보 (3시간+ 파일 지원)
+        - 진행률 실시간 피드백
+        - 할루시네이션 방지 (initial_prompt로 컨텍스트 전달)
+        """
         import mlx_whisper
+        import mlx.core as mx
+
+        # Metal 캐시 메모리 누수 방지 (긴 오디오 처리 시 필수)
+        # GitHub issue ml-explore/mlx-examples#1254
+        mx.metal.set_cache_limit(512 * 1024 * 1024)  # 512MB
 
         logger.info("Starting mlx-whisper transcription: {} (lang={})", audio_path, lang)
-        self._on_log("  음성 인식 시작 (MLX)...")
         lang_param = None if lang == "auto" else lang
+
+        # 파일 길이 확인 → 청크 분할 여부 결정
+        duration = item.duration if item.duration > 0 else get_file_duration(audio_path)
+
+        if duration > self.MLX_CHUNK_THRESHOLD:
+            return self._transcribe_mlx_chunked(
+                audio_path, item, lang_param, duration, file_start_time)
+        else:
+            return self._transcribe_mlx_single(
+                audio_path, item, lang_param, file_start_time)
+
+    def _transcribe_mlx_single(self, audio_path: str, item: TRItem,
+                                lang_param, file_start_time: float) -> tuple:
+        """짧은 오디오 — 한 번에 처리"""
+        import mlx_whisper
+
+        self._on_log("  🍎 음성 인식 시작 (MLX Apple GPU)...")
 
         result = mlx_whisper.transcribe(
             audio_path,
@@ -377,7 +409,7 @@ class Transcriber:
             language=lang_param,
         )
 
-        det_lang = result.get('language', lang or '?')
+        det_lang = result.get('language', lang_param or '?')
         segs = []
         for s in result.get('segments', []):
             segs.append({
@@ -391,8 +423,187 @@ class Transcriber:
         self._on_item_progress(item, 100)
         self._on_segments(len(segs), len(segs))
 
-        logger.info("mlx-whisper transcription done: {} segments, detected_lang={}", len(segs), det_lang)
+        logger.info("mlx-whisper transcription done: {} segments, detected_lang={}",
+                     len(segs), det_lang)
         return segs, det_lang
+
+    def _transcribe_mlx_chunked(self, audio_path: str, item: TRItem,
+                                 lang_param, total_duration: float,
+                                 file_start_time: float) -> tuple:
+        """긴 오디오(10분+) — 청크 분할 처리
+        
+        - 10분 단위로 ffmpeg 분할
+        - 청크 간 5초 오버랩으로 단어 잘림 방지
+        - 이전 청크 마지막 텍스트를 initial_prompt로 전달 (할루시네이션 방지)
+        - 각 청크 완료 시 진행률 업데이트
+        """
+        import mlx_whisper
+        import mlx.core as mx
+        import subprocess
+
+        chunk_dur = self.MLX_CHUNK_DURATION
+        overlap = self.MLX_CHUNK_OVERLAP
+
+        # 청크 수 계산
+        num_chunks = int((total_duration + chunk_dur - 1) // chunk_dur)
+
+        self._on_log(f"  🍎 음성 인식 시작 (MLX Apple GPU, 청크 분할)")
+        self._on_log(f"  📐 총 길이: {fmt_duration(total_duration)} → "
+                     f"{num_chunks}개 청크 ({chunk_dur//60}분 단위)")
+
+        all_segs = []
+        det_lang = lang_param or '?'
+        prev_text = ""  # 이전 청크의 마지막 텍스트 (컨텍스트용)
+
+        # Resume 지원: 이전에 취소된 세그먼트 복원
+        start_chunk = 0
+        if item.partial_segments and item.resume_from > 0:
+            all_segs = list(item.partial_segments)
+            start_chunk = int(item.resume_from // chunk_dur)
+            # 컨텍스트 복원
+            if all_segs:
+                prev_text = " ".join(s['text'] for s in all_segs[-3:])
+            self._on_log(f"  ▶ 이어서 변환: 청크 {start_chunk+1}/{num_chunks}부터 "
+                         f"({len(all_segs)}개 세그먼트 보존)")
+            # 복원 후 초기화 (이중 적용 방지)
+            item.partial_segments = []
+            item.resume_from = 0
+
+        for chunk_idx in range(num_chunks):
+            if self._cancel:
+                # 취소 시 이미 변환된 세그먼트 보존 (resume 용)
+                if all_segs:
+                    item.partial_segments = all_segs
+                    item.resume_from = all_segs[-1]['end']
+                    self._on_log(f"  ⏸ 청크 변환 일시중지: {len(all_segs)}개 세그먼트 보존 "
+                                 f"({fmt_duration(item.resume_from)}까지)")
+                break
+
+            # Resume: 이미 처리된 청크 건너뛰기
+            if chunk_idx < start_chunk:
+                continue
+
+            chunk_start = chunk_idx * chunk_dur
+            # 첫 청크가 아니면 오버랩만큼 앞에서 시작
+            if chunk_idx > 0:
+                chunk_start -= overlap
+
+            chunk_end = min((chunk_idx + 1) * chunk_dur, total_duration)
+
+            # ffmpeg로 청크 추출
+            chunk_path = os.path.join(
+                tempfile.gettempdir(),
+                f"mlx_chunk_{chunk_idx}.wav"
+            )
+
+            ffmpeg_cmd = [
+                deps.ffmpeg_path or 'ffmpeg', '-y', '-i', audio_path,
+                '-ss', str(chunk_start),
+                '-t', str(chunk_end - chunk_start),
+                '-ar', '16000', '-ac', '1',
+                '-f', 'wav', chunk_path
+            ]
+
+            try:
+                subprocess.run(ffmpeg_cmd, capture_output=True, timeout=60)
+            except Exception as e:
+                logger.error("Failed to extract chunk {}: {}", chunk_idx, e)
+                self._on_log(f"  ❌ 청크 {chunk_idx+1} 추출 실패: {e}")
+                continue
+
+            if not os.path.exists(chunk_path):
+                logger.error("Chunk file not created: {}", chunk_path)
+                continue
+
+            # 청크 변환
+            self._on_log(f"  🎤 청크 {chunk_idx+1}/{num_chunks} "
+                         f"({fmt_duration(chunk_start)} ~ {fmt_duration(chunk_end)})")
+
+            try:
+                kwargs = {
+                    'language': lang_param,
+                    'temperature': 0,  # 할루시네이션 방지
+                }
+                # 이전 청크 텍스트를 컨텍스트로 전달 (문맥 유지)
+                if prev_text:
+                    kwargs['initial_prompt'] = prev_text[-200:]
+
+                result = mlx_whisper.transcribe(
+                    chunk_path,
+                    path_or_hf_repo=self.whisper_name,
+                    **kwargs,
+                )
+
+                chunk_lang = result.get('language', det_lang)
+                if chunk_idx == 0:
+                    det_lang = chunk_lang
+
+                chunk_segs = result.get('segments', [])
+
+                # 실제 타임스탬프 오프셋 적용 (오버랩 구간 제거)
+                effective_start = chunk_start if chunk_idx == 0 else (chunk_idx * chunk_dur)
+
+                for s in chunk_segs:
+                    absolute_start = chunk_start + s['start']
+                    absolute_end = chunk_start + s['end']
+
+                    # 오버랩 구간의 세그먼트는 건너뜀 (이전 청크에 이미 포함)
+                    if chunk_idx > 0 and absolute_start < effective_start:
+                        continue
+
+                    text = s['text'].strip()
+                    if text:  # 빈 텍스트 건너뜀
+                        all_segs.append({
+                            'start': absolute_start,
+                            'end': absolute_end,
+                            'text': text
+                        })
+
+                # 컨텍스트 업데이트
+                if chunk_segs:
+                    prev_text = " ".join(
+                        s['text'].strip() for s in chunk_segs[-3:]
+                    )
+
+            except Exception as e:
+                logger.error("MLX chunk {} transcription failed: {}", chunk_idx, e)
+                self._on_log(f"  ❌ 청크 {chunk_idx+1} 변환 실패: {e}")
+            finally:
+                # 청크 임시파일 정리
+                try:
+                    if os.path.exists(chunk_path):
+                        os.remove(chunk_path)
+                except Exception:
+                    pass
+
+                # Metal 캐시 정리 (메모리 안정화)
+                mx.metal.set_cache_limit(0)
+                mx.metal.set_cache_limit(512 * 1024 * 1024)
+
+            # 진행률 업데이트
+            progress = ((chunk_idx + 1) / num_chunks) * 100
+            item.progress = progress
+            item.segments_done = len(all_segs)
+            elapsed = time.time() - file_start_time
+            eta = elapsed * (num_chunks - chunk_idx - 1) / (chunk_idx + 1) if chunk_idx > 0 else 0
+
+            self._on_item_progress(item, progress)
+            self._on_detail({"stage": "transcribing", "elapsed": elapsed})
+            self._on_segments(len(all_segs), f"{progress:.0f}%")
+            self._on_log(f"  📊 {len(all_segs)}개 세그먼트 | {progress:.0f}% | "
+                         f"경과 {fmt_duration(elapsed)} | ETA {fmt_duration(eta)}")
+
+        item.segments_total = len(all_segs)
+        item.progress = 100
+        self._on_item_progress(item, 100)
+        self._on_segments(len(all_segs), len(all_segs))
+
+        total_time = time.time() - file_start_time
+        self._on_log(f"  ✅ MLX 청크 변환 완료: {len(all_segs)}개 세그먼트, "
+                     f"{fmt_duration(total_time)}")
+        logger.info("mlx-whisper chunked transcription done: {} segments in {:.1f}s, "
+                     "detected_lang={}", len(all_segs), total_time, det_lang)
+        return all_segs, det_lang
 
     def _do_diarization(self, audio_path: str, item: TRItem, start_time: float) -> Optional[List]:
         """화자 분리 수행"""
@@ -558,13 +769,27 @@ class Transcriber:
         is_resume = bool(item.partial_segments) and item.resume_from > 0
         resume_offset = item.resume_from if is_resume else 0
 
-        # MLX backend does not support resume (batch mode)
+        # MLX backend: 청크 모드에서는 resume 지원, 단일 모드에서는 미지원
         if is_resume and self._active_backend == "mlx":
-            logger.warning("MLX backend does not support resume, restarting from beginning")
-            self._on_log("  MLX 백엔드는 이어서 변환을 지원하지 않습니다. 처음부터 시작합니다.")
-            item.partial_segments = []
-            item.resume_from = 0
-            is_resume = False
+            duration = item.duration if item.duration > 0 else get_file_duration(item.filepath)
+            if duration <= self.MLX_CHUNK_THRESHOLD:
+                # 짧은 파일은 청크 분할 안 하므로 resume 불가
+                logger.warning("MLX single-batch mode does not support resume, restarting")
+                self._on_log("  MLX 단일 모드는 이어서 변환을 지원하지 않습니다. 처음부터 시작합니다.")
+                item.partial_segments = []
+                item.resume_from = 0
+                is_resume = False
+                resume_offset = 0
+            else:
+                # 긴 파일은 청크 분할하므로 _transcribe_mlx_chunked 내부에서 resume 처리
+                # → 외부 resume 흐름(오디오 구간 추출 등) 진입 방지
+                logger.info("MLX chunked mode resume: {} segments from {:.1f}s",
+                           len(item.partial_segments), item.resume_from)
+                self._on_log(f"  ▶ MLX 청크 이어서 변환 ({fmt_duration(resume_offset)}부터, "
+                             f"{len(item.partial_segments)}개 세그먼트 보존)")
+                # MLX chunked가 내부적으로 resume 처리하므로 외부 resume 비활성화
+                # (partial_segments와 resume_from은 _transcribe_mlx_chunked에서 소비)
+                is_resume = False
             resume_offset = 0
 
         if is_resume:
@@ -614,7 +839,8 @@ class Transcriber:
 
             if self._cancel:
                 # 취소 시 진행 상태 저장 (다음 재시작 때 이어서)
-                if segs:
+                # MLX chunked는 내부에서 이미 partial_segments를 저장하므로 건너뜀
+                if self._active_backend != "mlx" and segs:
                     adjusted = [{'start': s['start'] + resume_offset,
                                  'end': s['end'] + resume_offset,
                                  'text': s['text']} for s in segs]
