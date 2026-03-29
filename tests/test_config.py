@@ -427,9 +427,14 @@ class TestWhisperModels:
         assert WHISPER_MODELS["medium-ko"]["faster_name"] is not None
         assert WHISPER_MODELS["medium-ko"]["openai_name"] is not None
 
-    def test_default_is_large_v3_turbo(self):
+    def test_default_is_large_v3_turbo_8bit(self):
         from config import DEFAULT_WHISPER_MODEL
-        assert DEFAULT_WHISPER_MODEL == "large-v3-turbo"
+        assert DEFAULT_WHISPER_MODEL == "large-v3-turbo-8bit"
+
+    def test_quantized_models_exist(self):
+        from config import WHISPER_MODELS
+        assert "large-v3-turbo-8bit" in WHISPER_MODELS
+        assert "large-v3-turbo-4bit" in WHISPER_MODELS
 
 
     def test_creation_with_all_fields(self):
