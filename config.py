@@ -110,21 +110,9 @@ class Config:
 
 # Whisper model presets (curated list)
 WHISPER_MODELS = {
-    "large-v3-turbo": {
-        "label": "Large V3 Turbo (권장)",
-        "mlx_repo": "mlx-community/whisper-large-v3-turbo",
-        "faster_name": "large-v3-turbo",
-        "openai_name": "large-v3-turbo",
-    },
     "large-v3-turbo-8bit": {
-        "label": "Large V3 Turbo 8bit (빠른 속도)",
+        "label": "Large V3 Turbo 8bit (권장)",
         "mlx_repo": "mlx-community/whisper-large-v3-turbo-8bit",
-        "faster_name": "large-v3-turbo",
-        "openai_name": "large-v3-turbo",
-    },
-    "large-v3-turbo-4bit": {
-        "label": "Large V3 Turbo 4bit (최고 속도)",
-        "mlx_repo": "mlx-community/whisper-large-v3-turbo-4bit",
         "faster_name": "large-v3-turbo",
         "openai_name": "large-v3-turbo",
     },

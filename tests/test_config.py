@@ -405,7 +405,7 @@ class TestWhisperModels:
 
     def test_whisper_models_has_required_keys(self):
         from config import WHISPER_MODELS
-        assert "large-v3-turbo" in WHISPER_MODELS
+        assert "large-v3-turbo-8bit" in WHISPER_MODELS
         assert "large-v3" in WHISPER_MODELS
         assert "medium-ko" in WHISPER_MODELS
 
@@ -430,11 +430,6 @@ class TestWhisperModels:
     def test_default_is_large_v3_turbo_8bit(self):
         from config import DEFAULT_WHISPER_MODEL
         assert DEFAULT_WHISPER_MODEL == "large-v3-turbo-8bit"
-
-    def test_quantized_models_exist(self):
-        from config import WHISPER_MODELS
-        assert "large-v3-turbo-8bit" in WHISPER_MODELS
-        assert "large-v3-turbo-4bit" in WHISPER_MODELS
 
 
     def test_creation_with_all_fields(self):
