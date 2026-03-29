@@ -142,7 +142,7 @@ WHISPER_MODELS = {
     },
 }
 
-DEFAULT_WHISPER_MODEL = "large-v3-turbo"
+DEFAULT_WHISPER_MODEL = "large-v3-turbo-8bit"
 
 
 class Status(Enum):
