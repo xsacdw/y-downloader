@@ -407,6 +407,8 @@ class Transcriber:
             audio_path,
             path_or_hf_repo=self.whisper_name,
             language=lang_param,
+            condition_on_previous_text=False,
+            hallucination_silence_threshold=2.0,  # 2초 이상 묵음에서 할루시네이션 차단
         )
 
         det_lang = result.get('language', lang_param or '?')
@@ -523,6 +525,8 @@ class Transcriber:
                 kwargs = {
                     'language': lang_param,
                     'temperature': 0,  # 할루시네이션 방지
+                    'condition_on_previous_text': False,  # 할루시네이션 연쇄 전파 방지
+                    'hallucination_silence_threshold': 2.0,  # 2초 이상 묵음에서 할루시네이션 차단
                 }
                 # 이전 청크 텍스트를 컨텍스트로 전달 (문맥 유지)
                 if prev_text:

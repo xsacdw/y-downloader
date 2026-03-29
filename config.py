@@ -116,6 +116,18 @@ WHISPER_MODELS = {
         "faster_name": "large-v3-turbo",
         "openai_name": "large-v3-turbo",
     },
+    "large-v3-turbo-8bit": {
+        "label": "Large V3 Turbo 8bit (빠른 속도)",
+        "mlx_repo": "mlx-community/whisper-large-v3-turbo-8bit",
+        "faster_name": "large-v3-turbo",
+        "openai_name": "large-v3-turbo",
+    },
+    "large-v3-turbo-4bit": {
+        "label": "Large V3 Turbo 4bit (최고 속도)",
+        "mlx_repo": "mlx-community/whisper-large-v3-turbo-4bit",
+        "faster_name": "large-v3-turbo",
+        "openai_name": "large-v3-turbo",
+    },
     "large-v3": {
         "label": "Large V3 (정확도 우선)",
         "mlx_repo": "mlx-community/whisper-large-v3-mlx",
