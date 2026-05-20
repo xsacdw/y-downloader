@@ -164,6 +164,7 @@ class DLItem:
     start_time: Optional[str] = None  # 시작 시간 (HH:MM:SS)
     end_time: Optional[str] = None    # 종료 시간 (HH:MM:SS)
     auto_subtitle: bool = False       # 자동 자막 생성 여부
+    auto_scene_extract: bool = False  # 자동 장면 이미지 추출 여부
     is_playlist: bool = False         # 플레이리스트 여부
     playlist_index: int = 0           # 플레이리스트 내 인덱스
     
@@ -180,7 +181,8 @@ class DLItem:
             "retry": self.retry,
             "start_time": self.start_time,
             "end_time": self.end_time,
-            "auto_subtitle": self.auto_subtitle
+            "auto_subtitle": self.auto_subtitle,
+            "auto_scene_extract": self.auto_scene_extract
         }
     
     @classmethod
@@ -195,6 +197,7 @@ class DLItem:
         item.start_time = d.get("start_time")
         item.end_time = d.get("end_time")
         item.auto_subtitle = d.get("auto_subtitle", False)
+        item.auto_scene_extract = d.get("auto_scene_extract", False)
         return item
 
 
@@ -219,6 +222,7 @@ class TRItem:
     # v5.1: URL-to-subtitle
     source_url: str = ""              # 원본 YouTube URL
     temp_file: bool = False           # 자막 생성 후 오디오 파일 삭제 여부
+    auto_scene_extract: bool = False  # 자막 생성 후 장면 이미지 추출 여부
     # v5.1: resume support
     partial_segments: list = field(default_factory=list)  # 취소 시 저장된 세그먼트
     resume_from: float = 0            # 이어서 시작할 위치 (초)
@@ -235,7 +239,8 @@ class TRItem:
             "retry": self.retry,
             "start_time": self.start_time,
             "end_time": self.end_time,
-            "speaker_map": self.speaker_map
+            "speaker_map": self.speaker_map,
+            "auto_scene_extract": self.auto_scene_extract
         }
     
     @classmethod
@@ -250,6 +255,7 @@ class TRItem:
         item.start_time = d.get("start_time")
         item.end_time = d.get("end_time")
         item.speaker_map = d.get("speaker_map", {})
+        item.auto_scene_extract = d.get("auto_scene_extract", False)
         return item
 
 

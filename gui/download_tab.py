@@ -55,6 +55,10 @@ def create_download_tab(app):
     ttk.Checkbutton(opt_row, text="완료 후 자막 생성",
                     variable=app.dl_auto_subtitle).pack(side=tk.LEFT, padx=10)
 
+    app.dl_auto_scene = tk.BooleanVar(value=app.settings.get('auto_scene_extract', False))
+    ttk.Checkbutton(opt_row, text="완료 후 장면 이미지 추출",
+                    variable=app.dl_auto_scene).pack(side=tk.LEFT, padx=10)
+
     app.dl_skip_existing = tk.BooleanVar(value=app.settings.get('skip_existing', True))
     ttk.Checkbutton(opt_row, text="중복 건너뛰기",
                     variable=app.dl_skip_existing).pack(side=tk.LEFT, padx=10)

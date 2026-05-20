@@ -142,6 +142,63 @@ def create_settings_tab(app):
     dep_text = deps.get_status_text()
     ttk.Label(dep_frame, text=dep_text, justify=tk.LEFT).pack(anchor=tk.W)
 
+    # === 오류 로그 ===
+    error_frame = ttk.LabelFrame(scrollable_frame, text="오류 로그", padding=10)
+    error_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+    error_btn_row = ttk.Frame(error_frame)
+    error_btn_row.pack(fill=tk.X, pady=(0, 6))
+
+    app.error_log_count_label = ttk.Label(error_btn_row, text="")
+    app.error_log_count_label.pack(side=tk.LEFT)
+
+    ttk.Button(error_btn_row, text="새로고침",
+               command=app._refresh_error_logs).pack(side=tk.RIGHT, padx=2)
+    ttk.Button(error_btn_row, text="전체 복사",
+               command=app._copy_all_error_logs).pack(side=tk.RIGHT, padx=2)
+    ttk.Button(error_btn_row, text="선택 복사",
+               command=app._copy_selected_error_logs).pack(side=tk.RIGHT, padx=2)
+
+    error_tree_frame = ttk.Frame(error_frame)
+    error_tree_frame.pack(fill=tk.BOTH, expand=True)
+
+    error_columns = ("date", "level", "location", "message")
+    app.error_log_tree = ttk.Treeview(
+        error_tree_frame,
+        columns=error_columns,
+        show="headings",
+        height=8,
+    )
+    app.error_log_tree.heading("date", text="날짜")
+    app.error_log_tree.heading("level", text="종류")
+    app.error_log_tree.heading("location", text="발생 위치")
+    app.error_log_tree.heading("message", text="내용")
+    app.error_log_tree.column("date", width=160, anchor=tk.W)
+    app.error_log_tree.column("level", width=70, anchor=tk.CENTER)
+    app.error_log_tree.column("location", width=180, anchor=tk.W)
+    app.error_log_tree.column("message", width=420, anchor=tk.W)
+
+    error_scroll = ttk.Scrollbar(
+        error_tree_frame,
+        orient=tk.VERTICAL,
+        command=app.error_log_tree.yview,
+    )
+    app.error_log_tree.configure(yscrollcommand=error_scroll.set)
+    app.error_log_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    error_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+    app.error_log_tree.bind("<<TreeviewSelect>>", app._on_error_log_select)
+    app.error_log_tree.bind("<Command-c>", app._copy_selected_error_logs)
+    app.error_log_tree.bind("<Control-c>", app._copy_selected_error_logs)
+
+    ttk.Label(error_frame, text="상세 내용").pack(anchor=tk.W, pady=(8, 2))
+    app.error_log_detail = tk.Text(error_frame, height=7, wrap=tk.WORD)
+    app.error_log_detail.pack(fill=tk.BOTH, expand=True)
+    app.error_log_detail.bind("<Command-a>", app._select_all_error_log_detail)
+    app.error_log_detail.bind("<Control-a>", app._select_all_error_log_detail)
+
+    app._refresh_error_logs()
+
     # === 저장 버튼 ===
     ttk.Button(scrollable_frame, text="💾 설정 저장",
                command=app._save_settings).pack(pady=20)

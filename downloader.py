@@ -483,7 +483,8 @@ class Downloader:
             return False
     
     def download_queue(self, queue: list, quality: str, skip_existing: bool,
-                       auto_subtitle_callback: Optional[Callable] = None):
+                       auto_subtitle_callback: Optional[Callable] = None,
+                       auto_scene_callback: Optional[Callable] = None):
         """대기열 전체 다운로드"""
         self._cancel = False
 
@@ -495,6 +496,7 @@ class Downloader:
         ok_count = 0
         fail_count = 0
         completed_items = []  # 자동 자막 생성용
+        scene_items = []      # 자동 장면 이미지 추출용
         
         for idx, item in enumerate(pending, 1):
             if self._cancel:
@@ -520,6 +522,8 @@ class Downloader:
                 # 자동 자막 생성 대상 수집
                 if item.auto_subtitle and item.output:
                     completed_items.append(item)
+                if item.auto_scene_extract and item.output:
+                    scene_items.append(item)
             else:
                 # 재시도 로직
                 if item.retry < Config.MAX_RETRY and not is_login_err(item.error):
@@ -554,6 +558,8 @@ class Downloader:
                     ok_count += 1
                     if item.auto_subtitle and item.output:
                         completed_items.append(item)
+                    if item.auto_scene_extract and item.output:
+                        scene_items.append(item)
                 else:
                     if item.retry < Config.MAX_RETRY and not is_login_err(item.error):
                         item.retry += 1
@@ -571,6 +577,11 @@ class Downloader:
             logger.info("Auto-subtitle queue: adding {} completed items", len(completed_items))
             self._on_log(f"자동 자막 생성 대기열에 {len(completed_items)}개 추가")
             auto_subtitle_callback(completed_items)
+
+        if auto_scene_callback and scene_items:
+            logger.info("Auto-scene extraction: adding {} completed items", len(scene_items))
+            self._on_log(f"자동 장면 이미지 추출 대상 {len(scene_items)}개")
+            auto_scene_callback(scene_items)
 
         logger.info("Download queue finished: success={}, failed={}", ok_count, fail_count)
         self._on_complete(ok_count, fail_count)

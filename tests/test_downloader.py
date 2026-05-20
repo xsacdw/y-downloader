@@ -33,7 +33,7 @@ with patch.dict("sys.modules", {
     "loguru": MagicMock(),
     "logging_config": mock_logging_config,
 }):
-    from downloader import Downloader
+    from downloader import DLItem, Downloader, Status
 
 
 # ---------------------------------------------------------------------------
@@ -201,3 +201,50 @@ class TestDownloaderLock:
         import threading
         dl = Downloader(save_path="/tmp")
         assert isinstance(dl._lock, type(threading.Lock()))
+
+
+class TestDownloaderSceneCallback:
+    """다운로드 완료 후 장면 이미지 추출 콜백"""
+
+    def test_download_queue_calls_scene_callback_for_marked_completed_items(self):
+        dl = Downloader(save_path="/tmp")
+        item = DLItem(
+            url="https://youtube.com/watch?v=abc",
+            auto_scene_extract=True,
+        )
+        seen = []
+
+        def fake_download_item(dl_item, quality, skip_existing):
+            dl_item.output = "/tmp/video.mp4"
+            dl_item.status = Status.COMPLETED
+            return True
+
+        dl.download_item = fake_download_item
+        dl.download_queue(
+            [item],
+            quality="1080p",
+            skip_existing=False,
+            auto_scene_callback=lambda items: seen.extend(items),
+        )
+
+        assert seen == [item]
+
+    def test_download_queue_does_not_call_scene_callback_for_unmarked_items(self):
+        dl = Downloader(save_path="/tmp")
+        item = DLItem(url="https://youtube.com/watch?v=abc")
+        seen = []
+
+        def fake_download_item(dl_item, quality, skip_existing):
+            dl_item.output = "/tmp/video.mp4"
+            dl_item.status = Status.COMPLETED
+            return True
+
+        dl.download_item = fake_download_item
+        dl.download_queue(
+            [item],
+            quality="1080p",
+            skip_existing=False,
+            auto_scene_callback=lambda items: seen.extend(items),
+        )
+
+        assert seen == []

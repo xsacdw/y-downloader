@@ -57,19 +57,6 @@ def create_transcribe_tab(app):
         )
         app.tr_drop_zone.pack(fill=tk.X, pady=(8, 2))
 
-    # 구간 설정
-    time_row = ttk.Frame(file_frame)
-    time_row.pack(fill=tk.X, pady=5)
-
-    ttk.Label(time_row, text="구간 (선택):").pack(side=tk.LEFT)
-    ttk.Label(time_row, text="시작:").pack(side=tk.LEFT, padx=(10, 0))
-    app.tr_start_time = ttk.Entry(time_row, width=10)
-    app.tr_start_time.pack(side=tk.LEFT, padx=2)
-
-    ttk.Label(time_row, text="종료:").pack(side=tk.LEFT, padx=(10, 0))
-    app.tr_end_time = ttk.Entry(time_row, width=10)
-    app.tr_end_time.pack(side=tk.LEFT, padx=2)
-
     # === 옵션 영역 ===
     opt_frame = ttk.LabelFrame(tab, text="변환 옵션", padding=10)
     opt_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -122,15 +109,26 @@ def create_transcribe_tab(app):
     if not deps.has_diarization:
         diar_cb.configure(state='disabled')
 
+    workflow_row = ttk.Frame(opt_frame)
+    workflow_row.pack(fill=tk.X, pady=2)
+
+    app.tr_auto_scene = tk.BooleanVar(value=app.settings.get('auto_scene_after_transcribe', False))
+    ttk.Checkbutton(workflow_row, text="완료 후 장면 이미지 추출",
+                    variable=app.tr_auto_scene).pack(side=tk.LEFT, padx=5)
+
+    translation_row = ttk.Frame(opt_frame)
+    translation_row.pack(fill=tk.X, pady=2)
+
     app.tr_translation = tk.BooleanVar(value=app.settings.get('translation', False))
-    trans_cb = ttk.Checkbutton(extra_row, text="번역", variable=app.tr_translation)
+    trans_cb = ttk.Checkbutton(translation_row, text="번역", variable=app.tr_translation)
     trans_cb.pack(side=tk.LEFT, padx=5)
     if not deps.has_translator:
         trans_cb.configure(state='disabled')
 
-    ttk.Label(extra_row, text="→").pack(side=tk.LEFT)
+    ttk.Label(translation_row, text="대상 언어:").pack(side=tk.LEFT, padx=(8, 0))
     trans_langs = ['en', 'ko', 'ja', 'zh-CN', 'es', 'fr', 'de']
-    app.tr_trans_target = ttk.Combobox(extra_row, values=trans_langs, width=8, state='readonly')
+    target_state = 'readonly' if deps.has_translator else 'disabled'
+    app.tr_trans_target = ttk.Combobox(translation_row, values=trans_langs, width=8, state=target_state)
     app.tr_trans_target.set(app.settings.get('trans_target', 'en'))
     app.tr_trans_target.pack(side=tk.LEFT, padx=2)
 

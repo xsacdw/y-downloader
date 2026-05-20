@@ -39,7 +39,7 @@ with patch.dict("sys.modules", {
     "loguru": MagicMock(),
     "logging_config": mock_logging_config,
 }):
-    from transcriber import Transcriber
+    from transcriber import Status, TRItem, Transcriber
 
 
 # ---------------------------------------------------------------------------
@@ -324,3 +324,53 @@ class TestTranscriberInitialState:
     def test_diar_pipe_initially_none(self):
         tr = Transcriber(save_path="/tmp")
         assert tr.diar_pipe is None
+
+
+class TestTranscriberSceneCallback:
+    """자막 생성 완료 후 장면 이미지 추출 콜백"""
+
+    def test_transcribe_queue_calls_scene_callback_for_marked_completed_items(self):
+        tr = Transcriber(save_path="/tmp")
+        item = TRItem(filepath="/tmp/video.mp4", auto_scene_extract=True)
+        seen = []
+
+        tr._load_whisper_model = MagicMock(return_value=True)
+        tr.transcribe_item = MagicMock(return_value=True)
+
+        tr.transcribe_queue(
+            [item],
+            model_name="large-v3-turbo",
+            lang="auto",
+            formats=["SRT"],
+            inc_timestamp=True,
+            do_diarization=False,
+            do_translation=False,
+            trans_target="en",
+            scene_extract_callback=lambda items: seen.extend(items),
+        )
+
+        assert item.status == Status.COMPLETED
+        assert seen == [item]
+
+    def test_transcribe_queue_does_not_call_scene_callback_for_unmarked_items(self):
+        tr = Transcriber(save_path="/tmp")
+        item = TRItem(filepath="/tmp/video.mp4")
+        seen = []
+
+        tr._load_whisper_model = MagicMock(return_value=True)
+        tr.transcribe_item = MagicMock(return_value=True)
+
+        tr.transcribe_queue(
+            [item],
+            model_name="large-v3-turbo",
+            lang="auto",
+            formats=["SRT"],
+            inc_timestamp=True,
+            do_diarization=False,
+            do_translation=False,
+            trans_target="en",
+            scene_extract_callback=lambda items: seen.extend(items),
+        )
+
+        assert item.status == Status.COMPLETED
+        assert seen == []

@@ -919,7 +919,8 @@ class Transcriber:
                          formats: List[str], inc_timestamp: bool,
                          do_diarization: bool, do_translation: bool,
                          trans_target: str,
-                         cloud_upload_callback: Optional[Callable] = None):
+                         cloud_upload_callback: Optional[Callable] = None,
+                         scene_extract_callback: Optional[Callable] = None):
         """대기열 전체 변환"""
         self._cancel = False
         start_time = time.time()
@@ -1006,5 +1007,10 @@ class Transcriber:
         if cloud_upload_callback and completed_items:
             logger.info("Triggering cloud upload for {} completed items", len(completed_items))
             cloud_upload_callback(completed_items)
+
+        scene_items = [item for item in completed_items if item.auto_scene_extract]
+        if scene_extract_callback and scene_items:
+            logger.info("Triggering scene extraction for {} completed items", len(scene_items))
+            scene_extract_callback(scene_items)
 
         self._on_complete(ok_count, fail_count, total_time)

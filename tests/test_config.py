@@ -182,6 +182,7 @@ class TestDLItem:
             start_time="00:01:00",
             end_time="00:05:00",
             auto_subtitle=True,
+            auto_scene_extract=True,
         )
         d = item.to_dict()
         assert d["url"] == "https://example.com"
@@ -192,6 +193,7 @@ class TestDLItem:
         assert d["start_time"] == "00:01:00"
         assert d["end_time"] == "00:05:00"
         assert d["auto_subtitle"] is True
+        assert d["auto_scene_extract"] is True
 
     def test_to_dict_pending_status(self):
         item = DLItem(url="https://example.com", title="T")
@@ -205,6 +207,7 @@ class TestDLItem:
         assert item.status == Status.PENDING
         assert item.retry == 0
         assert item.auto_subtitle is False
+        assert item.auto_scene_extract is False
 
     def test_from_dict_full(self):
         d = {
@@ -216,6 +219,7 @@ class TestDLItem:
             "start_time": "00:00:10",
             "end_time": "00:01:00",
             "auto_subtitle": True,
+            "auto_scene_extract": True,
         }
         item = DLItem.from_dict(d)
         assert item.title == "Video"
@@ -225,6 +229,7 @@ class TestDLItem:
         assert item.start_time == "00:00:10"
         assert item.end_time == "00:01:00"
         assert item.auto_subtitle is True
+        assert item.auto_scene_extract is True
 
     def test_from_dict_invalid_status_falls_back_to_pending(self):
         d = {"url": "https://example.com", "status": "INVALID_STATUS"}
@@ -243,6 +248,7 @@ class TestDLItem:
             start_time="01:00:00",
             end_time="01:30:00",
             auto_subtitle=True,
+            auto_scene_extract=True,
         )
         restored = DLItem.from_dict(original.to_dict())
         assert restored.url == original.url
@@ -250,6 +256,7 @@ class TestDLItem:
         assert restored.start_time == original.start_time
         assert restored.end_time == original.end_time
         assert restored.auto_subtitle == original.auto_subtitle
+        assert restored.auto_scene_extract == original.auto_scene_extract
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +291,7 @@ class TestTRItem:
             start_time="00:00:30",
             end_time="00:05:00",
             speaker_map={"SPEAKER_00": "Alice"},
+            auto_scene_extract=True,
         )
         d = item.to_dict()
         assert d["filepath"] == "/tmp/audio.wav"
@@ -293,6 +301,7 @@ class TestTRItem:
         assert d["start_time"] == "00:00:30"
         assert d["end_time"] == "00:05:00"
         assert d["speaker_map"] == {"SPEAKER_00": "Alice"}
+        assert d["auto_scene_extract"] is True
 
     def test_from_dict_minimal(self):
         d = {"filepath": "/tmp/test.m4a"}
@@ -301,6 +310,7 @@ class TestTRItem:
         assert item.status == Status.PENDING
         assert item.outputs == []
         assert item.speaker_map == {}
+        assert item.auto_scene_extract is False
 
     def test_from_dict_full(self):
         d = {
@@ -311,6 +321,7 @@ class TestTRItem:
             "start_time": "00:01:00",
             "end_time": "00:10:00",
             "speaker_map": {"SPEAKER_01": "Bob"},
+            "auto_scene_extract": True,
         }
         item = TRItem.from_dict(d)
         assert item.status == Status.COMPLETED
@@ -319,6 +330,7 @@ class TestTRItem:
         assert item.start_time == "00:01:00"
         assert item.end_time == "00:10:00"
         assert item.speaker_map == {"SPEAKER_01": "Bob"}
+        assert item.auto_scene_extract is True
 
     def test_from_dict_invalid_status_falls_back_to_pending(self):
         d = {"filepath": "/tmp/x.wav", "status": "BOGUS"}
@@ -331,6 +343,7 @@ class TestTRItem:
             start_time="00:10:00",
             end_time="00:20:00",
             speaker_map={"SPEAKER_00": "Prof", "SPEAKER_01": "Student"},
+            auto_scene_extract=True,
         )
         original.outputs = ["/data/lecture.srt"]
         restored = TRItem.from_dict(original.to_dict())
@@ -339,6 +352,7 @@ class TestTRItem:
         assert restored.end_time == original.end_time
         assert restored.speaker_map == original.speaker_map
         assert restored.outputs == original.outputs
+        assert restored.auto_scene_extract == original.auto_scene_extract
 
     def test_outputs_default_factory_independent(self):
         """각 TRItem의 outputs 리스트는 독립적이어야 함"""

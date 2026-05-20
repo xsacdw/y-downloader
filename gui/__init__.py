@@ -14,11 +14,14 @@ from typing import List, Optional
 
 from config import Config, Status, DLItem, TRItem, SearchResult
 from utils import (json_load, json_save, play_sound, open_location, open_file,
-                   is_playlist_url, get_system_theme)
+                   is_playlist_url, get_system_theme, sanitize_filename)
 from dependencies import deps
 from downloader import Downloader
 from transcriber import Transcriber
 from cloud_uploader import CloudUploader
+from scene_extractor import (SceneExtractionError, SceneExtractor,
+                             copy_candidates)
+from error_log_reader import read_error_logs, format_error_logs_for_clipboard
 from logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -27,6 +30,7 @@ from gui.theme import apply_theme
 from gui.download_tab import create_download_tab
 from gui.search_tab import create_search_tab
 from gui.transcribe_tab import create_transcribe_tab
+from gui.frame_extract_tab import create_frame_extract_tab
 from gui.settings_tab import create_settings_tab
 from gui.scrape_tab import create_scrape_tab
 from gui.dialogs import (show_speaker_edit_dialog,
@@ -44,7 +48,9 @@ class App:
         self.root.minsize(900, 650)
 
         # 설정 로드
-        self.settings = json_load(Config.CONFIG_FILE, self._default_settings())
+        defaults = self._default_settings()
+        loaded_settings = json_load(Config.CONFIG_FILE, defaults.copy())
+        self.settings = {**defaults, **(loaded_settings or {})}
 
         # Migrate old whisper model names to new presets
         from config import WHISPER_MODELS, DEFAULT_WHISPER_MODEL
@@ -64,6 +70,7 @@ class App:
         # 워커
         self.downloader = None
         self.transcriber = None
+        self.scene_extractor = None
         self.cloud_uploader = CloudUploader(
             on_log=self._log,
             on_progress=self._update_progress,
@@ -73,6 +80,9 @@ class App:
         # 상태
         self.is_downloading = False
         self.is_transcribing = False
+        self.is_scene_extracting = False
+        self._scene_popup_images = []
+        self.error_log_entries = []
 
         # 드래그앤드롭
         self.dnd_enabled = False
@@ -107,7 +117,11 @@ class App:
             'hf_token': '',
             'theme': 'system',
             'cloud_service': '없음',
-            'auto_upload': False
+            'auto_upload': False,
+            'auto_scene_extract': False,
+            'auto_scene_after_transcribe': False,
+            'scene_save_path': str(Path.home() / "Downloads" / "scene_images"),
+            'scene_extract_mode': '전체 장면'
         }
 
     def _setup_dnd(self):
@@ -224,7 +238,8 @@ class App:
         widget.dnd_bind('<<Drop>>', _wrapped_drop)
 
     def _bind_auto_save(self):
-        for var in [self.dl_auto_subtitle, self.dl_skip_existing,
+        for var in [self.dl_auto_subtitle, self.dl_auto_scene,
+                    self.dl_skip_existing, self.tr_auto_scene,
                     self.tr_timestamp, self.tr_diarization,
                     self.tr_translation, self.auto_upload]:
             var.trace_add('write', self._auto_save_settings)
@@ -237,7 +252,8 @@ class App:
             self._auto_save_settings()
 
         for combo in [self.dl_quality, self.tr_model, self.tr_lang,
-                      self.tr_trans_target, self.cloud_service]:
+                      self.tr_trans_target, self.scene_extract_mode,
+                      self.cloud_service]:
             combo.bind('<<ComboboxSelected>>', on_combo_change)
 
     def _create_ui(self):
@@ -247,6 +263,7 @@ class App:
         create_download_tab(self)
         create_search_tab(self)
         create_transcribe_tab(self)
+        create_frame_extract_tab(self)
         create_settings_tab(self)
         create_scrape_tab(self)
 
@@ -338,6 +355,8 @@ class App:
             self._add_search_to_queue()
         elif tab == 2:
             self._start_transcribe()
+        elif tab == 3:
+            self._start_scene_extract()
 
     def _on_global_escape(self, event):
         tab = self._current_tab_index()
@@ -345,6 +364,8 @@ class App:
             self._stop_download()
         elif tab == 2:
             self._stop_transcribe()
+        elif tab == 3:
+            self._cancel_scene_extract()
 
     def _on_global_delete(self, event):
         widget = event.widget
@@ -388,6 +409,7 @@ class App:
         item.start_time = self.dl_start_time.get().strip() or None
         item.end_time = self.dl_end_time.get().strip() or None
         item.auto_subtitle = self.dl_auto_subtitle.get()
+        item.auto_scene_extract = self.dl_auto_scene.get()
 
         self.dl_queue.append(item)
         self._update_dl_tree()
@@ -406,6 +428,7 @@ class App:
 
         self._update_status("플레이리스트 추출 중...")
         auto_subtitle = self.dl_auto_subtitle.get()
+        auto_scene = self.dl_auto_scene.get()
 
         def extract():
             downloader = Downloader(
@@ -419,6 +442,7 @@ class App:
                 for item_data in items:
                     item = DLItem(url=item_data['url'], title=item_data['title'])
                     item.auto_subtitle = auto_subtitle
+                    item.auto_scene_extract = auto_scene
                     item.is_playlist = True
                     item.playlist_index = item_data['index']
                     new_items.append(item)
@@ -463,11 +487,16 @@ class App:
         quality = self.dl_quality.get()
         skip_existing = self.dl_skip_existing.get()
         auto_subtitle = self.dl_auto_subtitle.get()
+        auto_scene = self.dl_auto_scene.get()
+        for item in pending:
+            item.auto_subtitle = auto_subtitle
+            item.auto_scene_extract = auto_scene
 
         def run():
             self.downloader.download_queue(
                 self.dl_queue, quality, skip_existing,
-                auto_subtitle_callback=self._auto_add_to_transcribe if auto_subtitle else None
+                auto_subtitle_callback=self._auto_add_to_transcribe if auto_subtitle else None,
+                auto_scene_callback=self._auto_extract_scenes_from_downloads if auto_scene else None
             )
 
         threading.Thread(target=run, daemon=True).start()
@@ -495,7 +524,12 @@ class App:
         new_items = []
         for item in completed_items:
             if item.output and os.path.exists(item.output):
-                new_items.append(TRItem(filepath=item.output))
+                tr_item = TRItem(filepath=item.output)
+                tr_item.source_url = item.url
+                tr_item.auto_scene_extract = (
+                    self.tr_auto_scene.get() and not item.auto_scene_extract
+                )
+                new_items.append(tr_item)
 
         def _add_on_main_thread():
             self.tr_queue.extend(new_items)
@@ -592,6 +626,7 @@ class App:
                 result = self.search_results[idx]
                 item = DLItem(url=result.url, title=result.title)
                 item.auto_subtitle = self.dl_auto_subtitle.get()
+                item.auto_scene_extract = self.dl_auto_scene.get()
                 self.dl_queue.append(item)
         self._update_dl_tree()
         self._log(f"검색 결과 {len(selection)}개 대기열에 추가")
@@ -600,6 +635,7 @@ class App:
         for result in self.search_results:
             item = DLItem(url=result.url, title=result.title)
             item.auto_subtitle = self.dl_auto_subtitle.get()
+            item.auto_scene_extract = self.dl_auto_scene.get()
             self.dl_queue.append(item)
         self._update_dl_tree()
         self._log(f"검색 결과 {len(self.search_results)}개 전체 대기열에 추가")
@@ -643,8 +679,7 @@ class App:
                     item = TRItem(filepath=audio_path)
                     item.source_url = url
                     item.temp_file = not keep_audio
-                    item.start_time = self.tr_start_time.get().strip() or None
-                    item.end_time = self.tr_end_time.get().strip() or None
+                    item.auto_scene_extract = self.tr_auto_scene.get()
                     self.tr_queue.append(item)
                     self._update_tr_tree()
                     self.tr_url_status.configure(
@@ -683,8 +718,7 @@ class App:
         if any(i.filepath == filepath for i in self.tr_queue):
             return
         item = TRItem(filepath=filepath)
-        item.start_time = self.tr_start_time.get().strip() or None
-        item.end_time = self.tr_end_time.get().strip() or None
+        item.auto_scene_extract = self.tr_auto_scene.get()
         self.tr_queue.append(item)
         self._update_tr_tree()
 
@@ -746,6 +780,9 @@ class App:
         trans_target = self.tr_trans_target.get()
         auto_upload = self.auto_upload.get()
         cloud_service = self.cloud_service.get()
+        auto_scene = self.tr_auto_scene.get()
+        for item in pending:
+            item.auto_scene_extract = auto_scene
 
         def run():
             cloud_callback = None
@@ -755,7 +792,10 @@ class App:
                 self.tr_queue, model_name=model_name, lang=lang,
                 formats=formats, inc_timestamp=inc_timestamp,
                 do_diarization=do_diarization, do_translation=do_translation,
-                trans_target=trans_target, cloud_upload_callback=cloud_callback
+                trans_target=trans_target, cloud_upload_callback=cloud_callback,
+                scene_extract_callback=(
+                    self._auto_extract_scenes_from_transcribes if auto_scene else None
+                )
             )
 
         threading.Thread(target=run, daemon=True).start()
@@ -815,6 +855,371 @@ class App:
             return
         item = self.tr_queue[idx]
         show_speaker_edit_dialog(self.root, item)
+
+    # ========== 장면 이미지 추출 기능 ==========
+
+    def _browse_scene_save_path(self):
+        path = filedialog.askdirectory(
+            title="장면 이미지 저장 폴더 선택",
+            initialdir=self.settings.get('scene_save_path') or self.settings.get('save_path', '')
+        )
+        if path:
+            self.scene_save_path.delete(0, tk.END)
+            self.scene_save_path.insert(0, path)
+
+    def _paste_scene_url(self):
+        try:
+            text = self.root.clipboard_get().strip()
+        except tk.TclError:
+            return
+        if not text:
+            return
+        self.scene_url_entry.delete(0, tk.END)
+        self.scene_url_entry.insert(0, text)
+        self.scene_url_entry.focus_set()
+
+    def _start_scene_extract(self):
+        url = self.scene_url_entry.get().strip()
+        if not url:
+            messagebox.showwarning("경고", "유튜브 URL을 입력하세요.")
+            return
+        if not (url.startswith('http://') or url.startswith('https://')):
+            messagebox.showwarning("경고", "유효한 URL을 입력하세요.")
+            return
+        self._start_scene_extraction_batch([{"url": url, "title": ""}])
+
+    def _cancel_scene_extract(self):
+        if self.scene_extractor:
+            self.scene_extractor.cancel()
+        self.is_scene_extracting = False
+        if hasattr(self, 'scene_start_btn'):
+            self.scene_start_btn.config(state=tk.NORMAL)
+        if hasattr(self, 'scene_cancel_btn'):
+            self.scene_cancel_btn.config(state=tk.DISABLED)
+        if hasattr(self, 'scene_status_label'):
+            self.scene_status_label.config(text="취소 요청됨")
+        self._update_status("장면 이미지 추출 취소 요청됨")
+
+    def _auto_extract_scenes_from_downloads(self, completed_items: List[DLItem]):
+        sources = []
+        for item in completed_items:
+            if item.output and os.path.exists(item.output):
+                sources.append({
+                    "path": item.output,
+                    "title": item.title,
+                    "url": item.url,
+                })
+        if sources:
+            self.root.after(0, lambda: self._start_scene_extraction_batch(sources))
+
+    def _auto_extract_scenes_from_transcribes(self, completed_items: List[TRItem]):
+        video_exts = {'.mp4', '.webm', '.mkv', '.avi', '.mov'}
+        sources = []
+        for item in completed_items:
+            ext = os.path.splitext(item.filepath)[1].lower()
+            if ext in video_exts and os.path.exists(item.filepath):
+                sources.append({
+                    "path": item.filepath,
+                    "title": item.filename,
+                    "url": item.source_url,
+                })
+            elif item.source_url:
+                sources.append({
+                    "url": item.source_url,
+                    "title": item.filename,
+                })
+            else:
+                self._log(f"장면 이미지 추출 건너뜀: 영상 원본 없음 ({item.filename})")
+        if sources:
+            self.root.after(0, lambda: self._start_scene_extraction_batch(sources))
+
+    def _start_scene_extraction_batch(self, sources: List[dict]):
+        if self.is_scene_extracting:
+            messagebox.showinfo("알림", "이미 장면 이미지 추출이 진행 중입니다.")
+            return
+
+        scene_save_path = self.scene_save_path.get().strip() if hasattr(self, 'scene_save_path') else ''
+        if scene_save_path:
+            self.settings['scene_save_path'] = scene_save_path
+        scene_mode = (
+            self.scene_extract_mode.get()
+            if hasattr(self, 'scene_extract_mode')
+            else self.settings.get('scene_extract_mode', '전체 장면')
+        )
+        self.settings['scene_extract_mode'] = scene_mode
+        slide_only = scene_mode == 'PPT 화면만'
+
+        json_save(Config.CONFIG_FILE, self.settings)
+
+        self.is_scene_extracting = True
+        if hasattr(self, 'scene_start_btn'):
+            self.scene_start_btn.config(state=tk.DISABLED)
+        if hasattr(self, 'scene_cancel_btn'):
+            self.scene_cancel_btn.config(state=tk.NORMAL)
+        if hasattr(self, 'scene_progress'):
+            self.scene_progress['value'] = 0
+        if hasattr(self, 'scene_status_label'):
+            self.scene_status_label.config(text="추출 중...")
+
+        def run():
+            results = []
+            error_messages = []
+            extractor = None
+            try:
+                extractor = SceneExtractor(
+                    save_path=self.settings.get('scene_save_path', ''),
+                    cookie_path=self.settings.get('cookie_path', ''),
+                    on_log=self._log,
+                    on_progress=self._update_scene_progress,
+                    on_status=self._update_status,
+                )
+                self.scene_extractor = extractor
+                for source in sources:
+                    if extractor._cancel:
+                        break
+                    try:
+                        if source.get("path"):
+                            result = extractor.extract_from_file(
+                                source["path"],
+                                source=source.get("url") or source["path"],
+                                title=source.get("title") or None,
+                                slide_only=slide_only,
+                            )
+                        else:
+                            result = extractor.extract_from_url(
+                                source["url"],
+                                slide_only=slide_only,
+                            )
+                        results.append(result)
+                    except SceneExtractionError as e:
+                        error_messages.append(str(e))
+
+                def on_done():
+                    self.is_scene_extracting = False
+                    self.scene_extractor = None
+                    if hasattr(self, 'scene_start_btn'):
+                        self.scene_start_btn.config(state=tk.NORMAL)
+                    if hasattr(self, 'scene_cancel_btn'):
+                        self.scene_cancel_btn.config(state=tk.DISABLED)
+                    if hasattr(self, 'scene_status_label'):
+                        self.scene_status_label.config(text=f"{len(results)}개 영상 분석 완료")
+
+                    candidates_count = sum(len(r.candidates) for r in results)
+                    if candidates_count:
+                        self._show_scene_selection_dialog(results)
+                    else:
+                        for result in results:
+                            result.cleanup()
+                        message = "\n".join(error_messages) if error_messages else "추출된 장면 이미지가 없습니다."
+                        messagebox.showinfo("장면 이미지 추출", message)
+
+                self.root.after(0, on_done)
+            except Exception as e:
+                def on_error():
+                    self.is_scene_extracting = False
+                    self.scene_extractor = None
+                    if hasattr(self, 'scene_start_btn'):
+                        self.scene_start_btn.config(state=tk.NORMAL)
+                    if hasattr(self, 'scene_cancel_btn'):
+                        self.scene_cancel_btn.config(state=tk.DISABLED)
+                    messagebox.showerror("장면 이미지 추출 실패", str(e))
+                self.root.after(0, on_error)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _update_scene_progress(self, value: float):
+        def update():
+            if hasattr(self, 'scene_progress'):
+                self.scene_progress['value'] = value
+        self.root.after(0, update)
+
+    def _scene_destination_dir(self, title: str) -> str:
+        base_path = self.scene_save_path.get().strip() if hasattr(self, 'scene_save_path') else ''
+        base_path = base_path or self.settings.get(
+            'scene_save_path',
+            str(Path.home() / "Downloads" / "scene_images")
+        )
+        folder_name = sanitize_filename(title) or "video"
+        return os.path.join(base_path, folder_name)
+
+    def _format_scene_timestamp(self, timestamp: float) -> str:
+        total = int(timestamp)
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+    def _show_scene_image_preview(self, candidate):
+        preview = tk.Toplevel(self.root)
+        preview.title(f"장면 이미지 크게 보기 - {self._format_scene_timestamp(candidate.timestamp)}")
+        preview.geometry("1000x720")
+        preview.transient(self.root)
+
+        try:
+            image = tk.PhotoImage(file=candidate.path)
+            scale = max(1, (image.width() + 959) // 960, (image.height() + 639) // 640)
+            if scale > 1:
+                image = image.subsample(scale, scale)
+            preview._scene_image = image
+            ttk.Label(preview, image=image).pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        except tk.TclError:
+            ttk.Label(preview, text="이미지를 불러올 수 없습니다.").pack(
+                fill=tk.BOTH, expand=True, padx=12, pady=12
+            )
+
+        footer = ttk.Frame(preview)
+        footer.pack(fill=tk.X, padx=12, pady=(0, 12))
+        ttk.Label(
+            footer,
+            text=f"{candidate.index:03d} | {self._format_scene_timestamp(candidate.timestamp)}",
+        ).pack(side=tk.LEFT)
+        ttk.Button(footer, text="닫기", command=preview.destroy).pack(side=tk.RIGHT)
+
+    def _show_scene_selection_dialog(self, results):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("추출된 장면 이미지")
+        dialog.geometry("1100x760")
+        dialog.transient(self.root)
+
+        header = ttk.Label(
+            dialog,
+            text="이런 이미지들을 추출했습니다. 가져올 이미지를 선택하세요.",
+            font=("", 13, "bold"),
+        )
+        header.pack(fill=tk.X, padx=12, pady=(12, 4))
+
+        count = sum(len(result.candidates) for result in results)
+        ttk.Label(dialog, text=f"후보 이미지 {count}개").pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        content = ttk.Frame(dialog)
+        content.pack(fill=tk.BOTH, expand=True, padx=12, pady=4)
+
+        canvas = tk.Canvas(content, bg=Config.COLORS['frame_bg'], highlightthickness=0)
+        scrollbar = ttk.Scrollbar(content, orient=tk.VERTICAL, command=canvas.yview)
+        body = ttk.Frame(canvas)
+        window = canvas.create_window((0, 0), window=body, anchor="nw")
+
+        def on_configure(event):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def on_canvas_configure(event):
+            canvas.itemconfigure(window, width=event.width)
+
+        body.bind("<Configure>", on_configure)
+        canvas.bind("<Configure>", on_canvas_configure)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 0), pady=4)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 12), pady=4)
+
+        def on_mousewheel(event):
+            if getattr(event, "num", None) == 4:
+                canvas.yview_scroll(-1, "units")
+            elif getattr(event, "num", None) == 5:
+                canvas.yview_scroll(1, "units")
+            else:
+                delta = getattr(event, "delta", 0)
+                if delta:
+                    canvas.yview_scroll(-1 if delta > 0 else 1, "units")
+            return "break"
+
+        def bind_mousewheel(event=None):
+            canvas.bind_all("<MouseWheel>", on_mousewheel)
+            canvas.bind_all("<Button-4>", on_mousewheel)
+            canvas.bind_all("<Button-5>", on_mousewheel)
+
+        def unbind_mousewheel(event=None):
+            canvas.unbind_all("<MouseWheel>")
+            canvas.unbind_all("<Button-4>")
+            canvas.unbind_all("<Button-5>")
+
+        canvas.bind("<Enter>", bind_mousewheel)
+        body.bind("<Enter>", bind_mousewheel)
+        canvas.bind("<Leave>", unbind_mousewheel)
+        dialog.bind("<Destroy>", unbind_mousewheel, add="+")
+
+        selections = []
+        self._scene_popup_images = []
+        columns_per_row = 3
+
+        for result in results:
+            section = ttk.LabelFrame(body, text=result.title or "video", padding=8)
+            section.pack(fill=tk.X, padx=4, pady=6)
+
+            grid = ttk.Frame(section)
+            grid.pack(fill=tk.X)
+            for idx, candidate in enumerate(result.candidates):
+                var = tk.BooleanVar(value=True)
+                card = ttk.Frame(grid)
+                card.grid(row=idx // columns_per_row, column=idx % columns_per_row,
+                          padx=8, pady=8, sticky=tk.N)
+
+                try:
+                    image = tk.PhotoImage(file=candidate.path)
+                    scale = max(1, (image.width() + 299) // 300, (image.height() + 179) // 180)
+                    if scale > 1:
+                        image = image.subsample(scale, scale)
+                    self._scene_popup_images.append(image)
+                    image_label = ttk.Label(card, image=image, cursor="hand2")
+                    image_label.pack()
+                    image_label.bind(
+                        "<Button-1>",
+                        lambda event, selected=candidate: self._show_scene_image_preview(selected)
+                    )
+                except tk.TclError:
+                    ttk.Label(card, text="미리보기 없음", width=18).pack()
+
+                label = f"{candidate.index:03d} | {self._format_scene_timestamp(candidate.timestamp)}"
+                ttk.Checkbutton(card, text=label, variable=var).pack(anchor=tk.W)
+                selections.append((result, candidate, var))
+
+        button_row = ttk.Frame(dialog)
+        button_row.pack(fill=tk.X, padx=12, pady=12)
+
+        def set_all(value: bool):
+            for _, _, var in selections:
+                var.set(value)
+
+        def cleanup_and_close():
+            for result in results:
+                result.cleanup()
+            dialog.destroy()
+
+        def import_selected():
+            selected_by_result = []
+            for result, candidate, var in selections:
+                if not var.get():
+                    continue
+
+                for selected_result, candidates in selected_by_result:
+                    if selected_result is result:
+                        candidates.append(candidate)
+                        break
+                else:
+                    selected_by_result.append((result, [candidate]))
+
+            selected_count = sum(len(items) for _, items in selected_by_result)
+            if selected_count == 0:
+                messagebox.showinfo("알림", "선택된 이미지가 없습니다.")
+                return
+
+            copied = []
+            for result, candidates in selected_by_result:
+                copied.extend(copy_candidates(candidates, self._scene_destination_dir(result.title)))
+
+            cleanup_and_close()
+            self._update_status(f"장면 이미지 {len(copied)}개 저장 완료")
+            self._log(f"장면 이미지 {len(copied)}개 저장 완료")
+            messagebox.showinfo("저장 완료", f"{len(copied)}개 이미지를 저장했습니다.")
+
+        ttk.Button(button_row, text="전체 선택",
+                   command=lambda: set_all(True)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(button_row, text="전체 해제",
+                   command=lambda: set_all(False)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(button_row, text="선택한 이미지 가져오기",
+                   command=import_selected).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(button_row, text="취소",
+                   command=cleanup_and_close).pack(side=tk.RIGHT, padx=2)
+
+        dialog.protocol("WM_DELETE_WINDOW", cleanup_and_close)
 
     # ========== 클라우드 기능 ==========
 
@@ -1018,6 +1423,103 @@ class App:
 
     # ========== 설정 ==========
 
+    def _set_error_log_detail(self, text: str):
+        if not hasattr(self, 'error_log_detail'):
+            return
+        self.error_log_detail.delete("1.0", tk.END)
+        self.error_log_detail.insert("1.0", text)
+
+    def _refresh_error_logs(self):
+        if not hasattr(self, 'error_log_tree'):
+            return
+
+        self.error_log_tree.delete(*self.error_log_tree.get_children())
+        try:
+            self.error_log_entries = read_error_logs(Config.LOG_DIR)
+        except Exception as e:
+            self.error_log_entries = []
+            message = f"오류 로그를 읽을 수 없습니다: {e}"
+            self.error_log_tree.insert("", tk.END, values=("-", "ERROR", "-", message))
+            self._set_error_log_detail(message)
+            if hasattr(self, 'error_log_count_label'):
+                self.error_log_count_label.config(text="읽기 실패")
+            logger.error("Failed to read error logs: {}", e)
+            return
+
+        for idx, entry in enumerate(self.error_log_entries):
+            message = entry.message.replace("\n", " ")
+            if len(message) > 180:
+                message = message[:177] + "..."
+            self.error_log_tree.insert(
+                "",
+                tk.END,
+                iid=str(idx),
+                values=(entry.timestamp, entry.level, entry.location, message),
+            )
+
+        count = len(self.error_log_entries)
+        if hasattr(self, 'error_log_count_label'):
+            self.error_log_count_label.config(text=f"오류 {count}개")
+
+        if count:
+            first = self.error_log_tree.get_children()[0]
+            self.error_log_tree.selection_set(first)
+            self.error_log_tree.focus(first)
+            self._show_error_log_entry(self.error_log_entries[0])
+        else:
+            self._set_error_log_detail("오류 로그가 없습니다.")
+
+    def _show_error_log_entry(self, entry):
+        self._set_error_log_detail(entry.to_clipboard_text())
+
+    def _on_error_log_select(self, event=None):
+        if not hasattr(self, 'error_log_tree'):
+            return
+        selection = self.error_log_tree.selection()
+        if not selection:
+            return
+        first = selection[0]
+        if not str(first).isdigit():
+            return
+        idx = int(first)
+        if idx < len(self.error_log_entries):
+            self._show_error_log_entry(self.error_log_entries[idx])
+
+    def _selected_error_log_entries(self):
+        if not hasattr(self, 'error_log_tree'):
+            return []
+        entries = []
+        for item_id in self.error_log_tree.selection():
+            if str(item_id).isdigit():
+                idx = int(item_id)
+                if idx < len(self.error_log_entries):
+                    entries.append(self.error_log_entries[idx])
+        return entries
+
+    def _copy_error_log_entries(self, entries):
+        if not entries:
+            messagebox.showinfo("오류 로그", "복사할 오류 로그가 없습니다.")
+            return
+        text = format_error_logs_for_clipboard(entries)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self._update_status(f"오류 로그 {len(entries)}개 복사됨")
+
+    def _copy_selected_error_logs(self, event=None):
+        self._copy_error_log_entries(self._selected_error_log_entries())
+        return "break"
+
+    def _copy_all_error_logs(self):
+        self._copy_error_log_entries(self.error_log_entries)
+
+    def _select_all_error_log_detail(self, event=None):
+        if not hasattr(self, 'error_log_detail'):
+            return "break"
+        self.error_log_detail.tag_add("sel", "1.0", "end-1c")
+        self.error_log_detail.mark_set("insert", "1.0")
+        self.error_log_detail.see("insert")
+        return "break"
+
     def _browse_save_path(self):
         path = filedialog.askdirectory()
         if path:
@@ -1095,9 +1597,13 @@ class App:
         self.settings['theme'] = self.theme_var.get()
         self.settings['cloud_service'] = self.cloud_service.get()
         self.settings['auto_upload'] = self.auto_upload.get()
+        self.settings['auto_scene_extract'] = self.dl_auto_scene.get()
+        self.settings['auto_scene_after_transcribe'] = self.tr_auto_scene.get()
+        self.settings['scene_extract_mode'] = self.scene_extract_mode.get()
 
         for attr, key in [('save_path_entry', 'save_path'),
                           ('cookie_path_entry', 'cookie_path'),
+                          ('scene_save_path', 'scene_save_path'),
                           ('hf_token_entry', 'hf_token'),
                           ('youtube_api_entry', 'youtube_api_key')]:
             try:
