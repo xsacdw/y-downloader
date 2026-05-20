@@ -78,7 +78,10 @@ class Dependencies:
         import platform
         is_apple_silicon = (platform.system() == 'Darwin'
                             and platform.machine() == 'arm64')
-        if is_apple_silicon:
+        mlx_disabled = os.environ.get("YTDL_DISABLE_MLX", "").lower() in (
+            "1", "true", "yes", "on"
+        )
+        if is_apple_silicon and not mlx_disabled:
             try:
                 import mlx_whisper
                 self.has_mlx_whisper = True
@@ -88,6 +91,8 @@ class Dependencies:
                 log.debug("mlx-whisper found: version {}", self.whisper_version)
             except ImportError:
                 log.debug("mlx-whisper not installed (Apple Silicon detected)")
+        elif mlx_disabled:
+            log.debug("mlx-whisper disabled via YTDL_DISABLE_MLX")
 
         # 2) faster-whisper (also loaded as fallback for models without MLX repo)
         try:

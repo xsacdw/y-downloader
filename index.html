@@ -1579,6 +1579,58 @@
     }
 
     /* =========================================================
+       Notification Sound
+       ========================================================= */
+    var _audioCtx = null;
+    function _getAudioCtx() {
+      if (!_audioCtx) {
+        _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      return _audioCtx;
+    }
+
+    function playNotificationSound(type) {
+      try {
+        var ctx = _getAudioCtx();
+        if (ctx.state === 'suspended') ctx.resume();
+
+        if (type === 'success') {
+          // 상쾌한 2음 차임벨
+          var notes = [783.99, 1046.50]; // G5, C6
+          notes.forEach(function(freq, i) {
+            var osc = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.18, ctx.currentTime + i * 0.15);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.15 + 0.4);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + i * 0.15);
+            osc.stop(ctx.currentTime + i * 0.15 + 0.4);
+          });
+        } else if (type === 'error') {
+          // 낮은 2음 경고음
+          var notes = [349.23, 261.63]; // F4, C4
+          notes.forEach(function(freq, i) {
+            var osc = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.2);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.2 + 0.35);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + i * 0.2);
+            osc.stop(ctx.currentTime + i * 0.2 + 0.35);
+          });
+        }
+      } catch (e) {
+        // Audio API 미지원 시 무시
+      }
+    }
+
+    /* =========================================================
        Toast Notifications
        ========================================================= */
     function showToast(message, type) {
@@ -1730,8 +1782,10 @@
 
             if (result.status === 'completed') {
               showToast((result.title || '영상') + ' 다운로드 완료!', 'success');
+              playNotificationSound('success');
             } else if (result.status === 'failed') {
               showToast('다운로드 실패: ' + (result.error || '알 수 없는 오류'), 'error');
+              playNotificationSound('error');
             }
           }
         } catch (e) {
@@ -2281,8 +2335,10 @@
 
             if (result.status === 'completed') {
               showToast('자막 생성 완료!', 'success');
+              playNotificationSound('success');
             } else if (result.status === 'failed') {
               showToast('자막 생성 실패: ' + (result.error || '알 수 없는 오류'), 'error');
+              playNotificationSound('error');
             }
           }
         } catch (e) {

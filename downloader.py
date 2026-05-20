@@ -14,6 +14,7 @@ from typing import Callable, Optional, List
 from config import Config, Status, DLItem, SearchResult
 from utils import is_login_err, fmt_eta, parse_time_str, is_playlist_url
 from dependencies import deps
+from threads_downloader import ThreadsDownloader, ThreadsDownloadError
 from logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -50,6 +51,42 @@ class Downloader:
     def cancel(self):
         """다운로드 취소"""
         self._cancel = True
+
+    @staticmethod
+    def is_threads_url(url: str) -> bool:
+        """Threads URL 여부"""
+        return ThreadsDownloader.is_threads_url(url)
+
+    def _download_threads_item(self, item: DLItem) -> bool:
+        """Threads 게시글 다운로드 (yt-dlp 미지원 우회)"""
+        if not ThreadsDownloader.is_threads_post_url(item.url):
+            item.error = (
+                "Threads는 개별 게시글 URL만 지원합니다. "
+                "검색/프로필 URL이 아니라 /@사용자/post/게시글ID 형식의 게시글 URL을 넣어주세요."
+            )
+            item.status = Status.FAILED
+            # 재시도해도 성공할 수 없는 입력 오류이므로 download_queue 재시도 방지
+            item.retry = Config.MAX_RETRY
+            self._on_log(f"  ✗ {item.error}")
+            logger.warning("Unsupported Threads URL type: {}", item.url)
+            return False
+
+        try:
+            threads = ThreadsDownloader(
+                self.save_path,
+                on_log=self._on_log,
+                on_progress=lambda value: self._on_item_progress(item, value),
+            )
+            item.output = threads.download(item.url, title=item.title)
+            item.status = Status.COMPLETED
+            item.progress = 100
+            self._on_item_progress(item, 100)
+            logger.info("Threads download completed: {} -> {}", item.url, item.output)
+            return True
+        except ThreadsDownloadError as e:
+            item.error = str(e)[:300]
+            logger.error("Threads download failed for {}: {}", item.url, item.error)
+            return False
     
     def extract_playlist_items(self, url: str) -> List[dict]:
         """플레이리스트/채널에서 개별 영상 URL 추출"""
@@ -312,6 +349,10 @@ class Downloader:
     
     def download_item(self, item: DLItem, quality: str, skip_existing: bool) -> bool:
         """단일 항목 다운로드"""
+        if self.is_threads_url(item.url):
+            logger.info("Threads URL detected, using browser extractor: {}", item.url)
+            return self._download_threads_item(item)
+
         if not deps.has_ytdlp:
             logger.error("yt-dlp not installed, cannot download")
             item.error = "yt-dlp 미설치"

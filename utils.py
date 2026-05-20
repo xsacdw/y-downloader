@@ -122,14 +122,15 @@ def json_save(path: Path, data: Any) -> bool:
 
 
 def play_sound(sound_type: str = 'ok') -> None:
-    """시스템 사운드 재생"""
+    """시스템 사운드 비동기 재생 (UI 블로킹 방지)"""
     try:
         if sys.platform == 'darwin':
             sound_name = "Glass" if sound_type == "ok" else "Basso"
-            subprocess.run(
-                ['afplay', f'/System/Library/Sounds/{sound_name}.aiff'],
-                capture_output=True,
-                timeout=2
+            sound_path = f'/System/Library/Sounds/{sound_name}.aiff'
+            subprocess.Popen(
+                ['afplay', sound_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
             )
     except Exception as e:
         logger.debug("Failed to play sound: {}", e)

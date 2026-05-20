@@ -915,6 +915,13 @@ class App:
                         self.dl_tree.set(iid, 'progress', f"{progress:.0f}%")
                         if item.speed:
                             self.dl_tree.set(iid, 'speed', item.speed)
+                    # 다운로드 프로그레스바: 현재 항목 진행률 반영
+                    if self.is_downloading:
+                        total = len([i for i in self.dl_queue if i.status != Status.PENDING or i == item])
+                        if total > 0:
+                            completed = sum(1 for i in self.dl_queue if i.status == Status.COMPLETED)
+                            overall = (completed + progress / 100) / total * 100
+                            self.dl_progress['value'] = min(overall, 100)
                 except (ValueError, IndexError, tk.TclError):
                     pass
             elif isinstance(item, TRItem):
@@ -926,6 +933,17 @@ class App:
                         self.tr_tree.set(iid, 'progress', f"{progress:.0f}%")
                         if item.segments_total > 0:
                             self.tr_tree.set(iid, 'segments', f"{item.segments_done}/{item.segments_total}")
+                    # 자막 프로그레스바: 현재 항목 진행률 반영
+                    if self.is_transcribing:
+                        pending_and_active = [i for i in self.tr_queue
+                                              if i.status in (Status.PENDING, Status.TRANSCRIBING,
+                                                              Status.DIARIZING, Status.TRANSLATING,
+                                                              Status.COMPLETED, Status.FAILED)]
+                        total = len(pending_and_active)
+                        if total > 0:
+                            completed = sum(1 for i in pending_and_active if i.status == Status.COMPLETED)
+                            overall = (completed + progress / 100) / total * 100
+                            self.tr_progress['value'] = min(overall, 100)
                 except (ValueError, IndexError, tk.TclError):
                     pass
         self.root.after(0, update)
