@@ -58,6 +58,53 @@ def test_model_converts_selected_videos_to_download_items():
     assert all(item.is_playlist for item in items)
     assert all(item.auto_subtitle for item in items)
     assert all(item.auto_scene_extract for item in items)
+    assert all(item.download_mode == "video_subtitle" for item in items)
+    assert all(item.subtitle_source == "auto" for item in items)
+
+
+def test_model_preserves_task_purpose_for_subtitle_only_items():
+    model = PlaylistExplorerModel()
+    model.set_videos([
+        {"url": "https://youtu.be/a", "title": "A", "index": 1},
+    ])
+
+    items = model.to_download_items(
+        [0],
+        auto_subtitle=False,
+        auto_scene=True,
+        task_mode="subtitle_only",
+        subtitle_source="youtube",
+        subtitle_language="ko",
+        subtitle_formats=["srt", "txt"],
+        subtitle_fallback_ai=False,
+    )
+
+    assert len(items) == 1
+    assert items[0].download_mode == "subtitle_only"
+    assert items[0].auto_subtitle is True
+    assert items[0].auto_scene_extract is False
+    assert items[0].subtitle_source == "youtube"
+    assert items[0].subtitle_formats == ["srt", "txt"]
+    assert items[0].subtitle_fallback_ai is False
+
+
+def test_model_turns_off_subtitles_for_video_only_items():
+    model = PlaylistExplorerModel()
+    model.set_videos([
+        {"url": "https://youtu.be/a", "title": "A", "index": 1},
+    ])
+
+    items = model.to_download_items(
+        [0],
+        auto_subtitle=True,
+        auto_scene=True,
+        task_mode="video",
+        subtitle_source="auto",
+    )
+
+    assert items[0].download_mode == "video"
+    assert items[0].auto_subtitle is False
+    assert items[0].auto_scene_extract is True
 
 
 def test_model_returns_selected_video_thumbnail_url():
@@ -122,6 +169,16 @@ def test_dialog_footer_reserves_buttons_before_status_text():
 
     assert "button_bar.pack(side=tk.RIGHT" in source
     assert source.index("button_bar.pack") < source.index("textvariable=self.status_var")
+
+
+def test_dialog_exposes_task_purpose_before_subtitle_options():
+    source = inspect.getsource(playlist_explorer.PlaylistExplorerDialog._create_ui)
+
+    assert 'text="작업 목적"' in source
+    assert "self.task_mode_combo" in source
+    assert 'text="자막 방식"' in source
+    assert "self.subtitle_source_combo" in source
+    assert "▸ 고급 자막 설정" in source
 
 
 def test_video_tree_layout_prioritizes_thumbnail_title_views_and_duration():

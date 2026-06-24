@@ -183,6 +183,11 @@ class TestDLItem:
             end_time="00:05:00",
             auto_subtitle=True,
             auto_scene_extract=True,
+            download_mode="video_subtitle",
+            subtitle_source="auto",
+            subtitle_language="ko",
+            subtitle_formats=["srt", "txt"],
+            subtitle_fallback_ai=True,
         )
         d = item.to_dict()
         assert d["url"] == "https://example.com"
@@ -194,6 +199,11 @@ class TestDLItem:
         assert d["end_time"] == "00:05:00"
         assert d["auto_subtitle"] is True
         assert d["auto_scene_extract"] is True
+        assert d["download_mode"] == "video_subtitle"
+        assert d["subtitle_source"] == "auto"
+        assert d["subtitle_language"] == "ko"
+        assert d["subtitle_formats"] == ["srt", "txt"]
+        assert d["subtitle_fallback_ai"] is True
 
     def test_to_dict_pending_status(self):
         item = DLItem(url="https://example.com", title="T")
@@ -208,6 +218,11 @@ class TestDLItem:
         assert item.retry == 0
         assert item.auto_subtitle is False
         assert item.auto_scene_extract is False
+        assert item.download_mode == "video"
+        assert item.subtitle_source == "ai"
+        assert item.subtitle_language == "ko"
+        assert item.subtitle_formats == ["srt", "txt"]
+        assert item.subtitle_fallback_ai is True
 
     def test_from_dict_full(self):
         d = {
@@ -220,6 +235,11 @@ class TestDLItem:
             "end_time": "00:01:00",
             "auto_subtitle": True,
             "auto_scene_extract": True,
+            "download_mode": "subtitle_only",
+            "subtitle_source": "youtube",
+            "subtitle_language": "en",
+            "subtitle_formats": ["srt", "txt"],
+            "subtitle_fallback_ai": False,
         }
         item = DLItem.from_dict(d)
         assert item.title == "Video"
@@ -230,6 +250,11 @@ class TestDLItem:
         assert item.end_time == "00:01:00"
         assert item.auto_subtitle is True
         assert item.auto_scene_extract is True
+        assert item.download_mode == "subtitle_only"
+        assert item.subtitle_source == "youtube"
+        assert item.subtitle_language == "en"
+        assert item.subtitle_formats == ["srt", "txt"]
+        assert item.subtitle_fallback_ai is False
 
     def test_from_dict_invalid_status_falls_back_to_pending(self):
         d = {"url": "https://example.com", "status": "INVALID_STATUS"}
@@ -249,6 +274,8 @@ class TestDLItem:
             end_time="01:30:00",
             auto_subtitle=True,
             auto_scene_extract=True,
+            download_mode="video_subtitle",
+            subtitle_source="auto",
         )
         restored = DLItem.from_dict(original.to_dict())
         assert restored.url == original.url
@@ -257,6 +284,8 @@ class TestDLItem:
         assert restored.end_time == original.end_time
         assert restored.auto_subtitle == original.auto_subtitle
         assert restored.auto_scene_extract == original.auto_scene_extract
+        assert restored.download_mode == original.download_mode
+        assert restored.subtitle_source == original.subtitle_source
 
 
 # ---------------------------------------------------------------------------

@@ -167,6 +167,11 @@ class DLItem:
     auto_scene_extract: bool = False  # 자동 장면 이미지 추출 여부
     is_playlist: bool = False         # 플레이리스트 여부
     playlist_index: int = 0           # 플레이리스트 내 인덱스
+    download_mode: str = "video"      # video, video_subtitle, subtitle_only
+    subtitle_source: str = "ai"       # auto, youtube, ai
+    subtitle_language: str = "ko"     # YouTube 자막 우선 언어
+    subtitle_formats: List[str] = field(default_factory=lambda: ["srt", "txt"])
+    subtitle_fallback_ai: bool = True
     
     def __post_init__(self):
         if not self.title:
@@ -182,7 +187,12 @@ class DLItem:
             "start_time": self.start_time,
             "end_time": self.end_time,
             "auto_subtitle": self.auto_subtitle,
-            "auto_scene_extract": self.auto_scene_extract
+            "auto_scene_extract": self.auto_scene_extract,
+            "download_mode": self.download_mode,
+            "subtitle_source": self.subtitle_source,
+            "subtitle_language": self.subtitle_language,
+            "subtitle_formats": self.subtitle_formats,
+            "subtitle_fallback_ai": self.subtitle_fallback_ai,
         }
     
     @classmethod
@@ -198,6 +208,11 @@ class DLItem:
         item.end_time = d.get("end_time")
         item.auto_subtitle = d.get("auto_subtitle", False)
         item.auto_scene_extract = d.get("auto_scene_extract", False)
+        item.download_mode = d.get("download_mode", "video")
+        item.subtitle_source = d.get("subtitle_source", "ai")
+        item.subtitle_language = d.get("subtitle_language", "ko")
+        item.subtitle_formats = d.get("subtitle_formats", ["srt", "txt"])
+        item.subtitle_fallback_ai = d.get("subtitle_fallback_ai", True)
         return item
 
 

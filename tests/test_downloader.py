@@ -253,6 +253,168 @@ class TestDownloaderSceneCallback:
         assert seen == []
 
 
+class TestDownloaderSubtitleRouting:
+    """작업 목적/자막 방식별 후처리 분기"""
+
+    def test_auto_subtitle_falls_back_to_ai_when_youtube_caption_is_missing(self):
+        dl = Downloader(save_path="/tmp")
+        item = DLItem(
+            url="https://youtube.com/watch?v=abc",
+            auto_subtitle=True,
+            download_mode="video_subtitle",
+            subtitle_source="auto",
+            subtitle_fallback_ai=True,
+        )
+        seen = []
+
+        def fake_download_item(dl_item, quality, skip_existing):
+            dl_item.output = "/tmp/video.mp4"
+            dl_item.status = Status.COMPLETED
+            return True
+
+        dl.download_item = fake_download_item
+        dl._download_youtube_subtitles_for_item = MagicMock(return_value=False)
+        dl.download_queue(
+            [item],
+            quality="1080p",
+            skip_existing=False,
+            auto_subtitle_callback=lambda items: seen.extend(items),
+        )
+
+        assert seen == [item]
+        assert item._ai_subtitle_needed is True
+
+    def test_youtube_subtitle_success_does_not_add_ai_transcribe_item(self):
+        dl = Downloader(save_path="/tmp")
+        item = DLItem(
+            url="https://youtube.com/watch?v=abc",
+            auto_subtitle=True,
+            download_mode="video_subtitle",
+            subtitle_source="youtube",
+        )
+        seen = []
+
+        def fake_download_item(dl_item, quality, skip_existing):
+            dl_item.output = "/tmp/video.mp4"
+            dl_item.status = Status.COMPLETED
+            return True
+
+        dl.download_item = fake_download_item
+        dl._download_youtube_subtitles_for_item = MagicMock(return_value=True)
+        dl.download_queue(
+            [item],
+            quality="1080p",
+            skip_existing=False,
+            auto_subtitle_callback=lambda items: seen.extend(items),
+        )
+
+        assert seen == []
+        assert item.output == "/tmp/video.mp4"
+
+    def test_subtitle_only_youtube_success_finishes_without_ai_callback(self):
+        dl = Downloader(save_path="/tmp")
+        item = DLItem(
+            url="https://youtube.com/watch?v=abc",
+            auto_subtitle=True,
+            download_mode="subtitle_only",
+            subtitle_source="youtube",
+        )
+        seen = []
+
+        def fake_subtitle_download(dl_item):
+            dl_item.output = "/tmp/video.ko.srt"
+            dl_item._ai_subtitle_needed = False
+            return True
+
+        dl._download_youtube_subtitles_for_item = fake_subtitle_download
+        dl.download_queue(
+            [item],
+            quality="1080p",
+            skip_existing=False,
+            auto_subtitle_callback=lambda items: seen.extend(items),
+        )
+
+        assert seen == []
+        assert item.status == Status.COMPLETED
+        assert item.output == "/tmp/video.ko.srt"
+
+    def test_subtitle_track_selection_prefers_manual_korean_before_auto(self):
+        info = {
+            "subtitles": {"ko": [{"url": "manual"}]},
+            "automatic_captions": {"ko": [{"url": "auto"}], "en": [{"url": "auto-en"}]},
+        }
+
+        assert Downloader._pick_subtitle_track(info, "ko") == ("ko", "manual")
+
+    def test_subtitle_track_selection_prefers_korean_auto_before_english_manual(self):
+        info = {
+            "subtitles": {"en": [{"url": "manual-en"}]},
+            "automatic_captions": {"ko": [{"url": "auto-ko"}]},
+        }
+
+        assert Downloader._pick_subtitle_track(info, "ko") == ("ko", "automatic")
+
+    def test_youtube_subtitle_download_writes_plain_text_output(self, tmp_path, monkeypatch):
+        calls = []
+        info = {
+            "title": "Video",
+            "ext": "mp4",
+            "subtitles": {"ko": [{"url": "manual"}]},
+            "automatic_captions": {},
+        }
+
+        class FakeYoutubeDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=False):
+                calls.append((download, self.opts))
+                if download:
+                    (tmp_path / "Video.ko.srt").write_text(
+                        "1\n00:00:00,000 --> 00:00:01,000\n안녕하세요\n",
+                        encoding="utf-8",
+                    )
+                return info
+
+            def prepare_filename(self, video_info):
+                return str(tmp_path / "Video.mp4")
+
+        monkeypatch.setitem(
+            sys.modules,
+            "yt_dlp",
+            SimpleNamespace(YoutubeDL=FakeYoutubeDL),
+        )
+        mock_deps.has_ytdlp = True
+        try:
+            dl = Downloader(save_path=str(tmp_path))
+            item = DLItem(
+                url="https://youtube.com/watch?v=abc",
+                title="Video",
+                auto_subtitle=True,
+                subtitle_source="youtube",
+                subtitle_formats=["srt", "txt"],
+            )
+
+            assert dl._download_youtube_subtitles_for_item(item) is True
+        finally:
+            mock_deps.has_ytdlp = False
+
+        assert item.output == str(tmp_path / "Video.ko.srt")
+        assert item.subtitle_outputs == [
+            str(tmp_path / "Video.ko.srt"),
+            str(tmp_path / "Video.ko.txt"),
+        ]
+        assert (tmp_path / "Video.ko.txt").read_text(encoding="utf-8").strip() == "안녕하세요"
+        assert calls[1][1]["writesubtitles"] is True
+        assert calls[1][1]["writeautomaticsub"] is False
+
+
 class TestPlaylistExtraction:
     """채널 재생목록과 재생목록 영상 추출"""
 

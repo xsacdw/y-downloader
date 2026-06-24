@@ -424,7 +424,7 @@ class App:
     def _add_explorer_items_to_queue(self, items: List[DLItem]):
         self.dl_queue.extend(items)
         self._update_dl_tree()
-        self._update_status(f"{len(items)}개 영상 대기열 추가")
+        self._update_status(f"{len(items)}개 항목 대기열 추가")
 
     def _extract_playlist(self):
         url = self.dl_url_entry.get().strip()
@@ -474,17 +474,18 @@ class App:
 
         quality = self.dl_quality.get()
         skip_existing = self.dl_skip_existing.get()
-        auto_subtitle = self.dl_auto_subtitle.get()
-        auto_scene = self.dl_auto_scene.get()
-        for item in pending:
-            item.auto_subtitle = auto_subtitle
-            item.auto_scene_extract = auto_scene
+        auto_subtitle_requested = any(item.auto_subtitle for item in pending)
+        auto_scene_requested = any(item.auto_scene_extract for item in pending)
 
         def run():
             self.downloader.download_queue(
                 self.dl_queue, quality, skip_existing,
-                auto_subtitle_callback=self._auto_add_to_transcribe if auto_subtitle else None,
-                auto_scene_callback=self._auto_extract_scenes_from_downloads if auto_scene else None
+                auto_subtitle_callback=(
+                    self._auto_add_to_transcribe if auto_subtitle_requested else None
+                ),
+                auto_scene_callback=(
+                    self._auto_extract_scenes_from_downloads if auto_scene_requested else None
+                )
             )
 
         threading.Thread(target=run, daemon=True).start()
@@ -1268,7 +1269,11 @@ class App:
         for item in self.dl_tree.get_children():
             self.dl_tree.delete(item)
         for dl_item in self.dl_queue:
-            title = dl_item.title[:Config.MAX_TITLE_DISPLAY]
+            mode_prefix = {
+                "video_subtitle": "[영상+자막] ",
+                "subtitle_only": "[자막만] ",
+            }.get(getattr(dl_item, "download_mode", "video"), "")
+            title = (mode_prefix + dl_item.title)[:Config.MAX_TITLE_DISPLAY]
             status = dl_item.status.value
             progress = f"{dl_item.progress:.0f}%" if dl_item.progress > 0 else ""
             speed = dl_item.speed

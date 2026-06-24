@@ -33,6 +33,22 @@ CHANNEL_VIDEO_TABS = (
 LIST_THUMBNAIL_SIZE = (72, 40)
 HOVER_THUMBNAIL_SIZE = (240, 135)
 
+TASK_MODE_OPTIONS = (
+    ("video", "영상 저장"),
+    ("video_subtitle", "영상+자막"),
+    ("subtitle_only", "자막만"),
+)
+TASK_MODE_LABELS = dict(TASK_MODE_OPTIONS)
+TASK_MODE_BY_LABEL = {label: value for value, label in TASK_MODE_OPTIONS}
+
+SUBTITLE_SOURCE_OPTIONS = (
+    ("auto", "자동 선택"),
+    ("youtube", "YouTube 자막"),
+    ("ai", "AI 생성"),
+)
+SUBTITLE_SOURCE_LABELS = dict(SUBTITLE_SOURCE_OPTIONS)
+SUBTITLE_SOURCE_BY_LABEL = {label: value for value, label in SUBTITLE_SOURCE_OPTIONS}
+
 
 def read_thumbnail_bytes(url: str, timeout: int = 10) -> bytes:
     request = urllib.request.Request(
@@ -84,8 +100,14 @@ class PlaylistExplorerModel:
         indices: List[int],
         auto_subtitle: bool,
         auto_scene: bool,
+        task_mode: str = "video_subtitle",
+        subtitle_source: str = "auto",
+        subtitle_language: str = "ko",
+        subtitle_formats: Optional[List[str]] = None,
+        subtitle_fallback_ai: bool = True,
     ) -> List[DLItem]:
         items = []
+        subtitle_formats = subtitle_formats or ["srt", "txt"]
         for idx in indices:
             if idx >= len(self.videos):
                 continue
@@ -93,8 +115,13 @@ class PlaylistExplorerModel:
             if not video.get("url"):
                 continue
             item = DLItem(url=video.get("url", ""), title=video.get("title", ""))
-            item.auto_subtitle = auto_subtitle
-            item.auto_scene_extract = auto_scene
+            item.download_mode = task_mode
+            item.auto_subtitle = task_mode in ("video_subtitle", "subtitle_only")
+            item.auto_scene_extract = auto_scene and task_mode != "subtitle_only"
+            item.subtitle_source = subtitle_source if item.auto_subtitle else "ai"
+            item.subtitle_language = subtitle_language
+            item.subtitle_formats = list(subtitle_formats)
+            item.subtitle_fallback_ai = subtitle_fallback_ai
             item.is_playlist = True
             item.playlist_index = int(video.get("index") or 0)
             items.append(item)
@@ -151,6 +178,12 @@ class PlaylistExplorerDialog:
         self.dialog.transient(root)
 
         self.channel_sort_var = tk.StringVar(value="latest")
+        self.task_mode_var = tk.StringVar(value=TASK_MODE_LABELS["video_subtitle"])
+        self.subtitle_source_var = tk.StringVar(value=SUBTITLE_SOURCE_LABELS["auto"])
+        self.subtitle_language_var = tk.StringVar(value="한국어 우선")
+        self.subtitle_formats_var = tk.StringVar(value="srt + txt")
+        self.subtitle_fallback_ai_var = tk.BooleanVar(value=True)
+        self.advanced_visible_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="추출 준비 중...")
         self._create_ui()
         self._extract_initial()
@@ -166,7 +199,60 @@ class PlaylistExplorerDialog:
         footer = ttk.Frame(self.dialog, padding=(10, 0, 10, 10))
         footer.pack(side=tk.BOTTOM, fill=tk.X)
 
-        button_bar = ttk.Frame(footer)
+        option_bar = ttk.Frame(footer)
+        option_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+
+        ttk.Label(option_bar, text="작업 목적").pack(side=tk.LEFT)
+        self.task_mode_combo = ttk.Combobox(
+            option_bar,
+            textvariable=self.task_mode_var,
+            values=[label for _, label in TASK_MODE_OPTIONS],
+            state="readonly",
+            width=12,
+        )
+        self.task_mode_combo.pack(side=tk.LEFT, padx=(6, 16))
+        self.task_mode_combo.bind("<<ComboboxSelected>>", self._sync_subtitle_controls)
+
+        self.subtitle_option_frame = ttk.Frame(option_bar)
+        self.subtitle_option_frame.pack(side=tk.LEFT)
+        ttk.Label(self.subtitle_option_frame, text="자막 방식").pack(side=tk.LEFT)
+        self.subtitle_source_combo = ttk.Combobox(
+            self.subtitle_option_frame,
+            textvariable=self.subtitle_source_var,
+            values=[label for _, label in SUBTITLE_SOURCE_OPTIONS],
+            state="readonly",
+            width=14,
+        )
+        self.subtitle_source_combo.pack(side=tk.LEFT, padx=(6, 12))
+
+        self.advanced_toggle = ttk.Button(
+            self.subtitle_option_frame,
+            text="▸ 고급 자막 설정",
+            command=self._toggle_advanced_options,
+        )
+        self.advanced_toggle.pack(side=tk.LEFT)
+
+        self.advanced_frame = ttk.Frame(footer)
+        ttk.Label(self.advanced_frame, text="언어").pack(side=tk.LEFT)
+        ttk.Combobox(
+            self.advanced_frame,
+            textvariable=self.subtitle_language_var,
+            values=["한국어 우선", "영어 우선"],
+            state="readonly",
+            width=10,
+        ).pack(side=tk.LEFT, padx=(6, 14))
+        ttk.Label(self.advanced_frame, text="파일 형식").pack(side=tk.LEFT)
+        ttk.Label(self.advanced_frame, textvariable=self.subtitle_formats_var).pack(side=tk.LEFT, padx=(6, 14))
+        ttk.Checkbutton(
+            self.advanced_frame,
+            text="YouTube 자막 없으면 AI 생성",
+            variable=self.subtitle_fallback_ai_var,
+        ).pack(side=tk.LEFT)
+
+        action_bar = ttk.Frame(footer)
+        action_bar.pack(side=tk.TOP, fill=tk.X)
+
+        button_bar = ttk.Frame(action_bar)
         button_bar.pack(side=tk.RIGHT)
         ttk.Button(
             button_bar,
@@ -175,20 +261,21 @@ class PlaylistExplorerDialog:
         ).pack(side=tk.RIGHT, padx=(4, 0))
         ttk.Button(
             button_bar,
-            text="현재 목록 전체 대기열 추가",
+            text="현재 목록 전체 추가",
             command=self._add_all_videos,
         ).pack(side=tk.RIGHT, padx=(4, 0))
         ttk.Button(
             button_bar,
-            text="선택 영상 대기열 추가",
+            text="선택 항목 추가",
             command=self._add_selected_videos,
         ).pack(side=tk.RIGHT, padx=(4, 0))
         ttk.Button(button_bar, text="닫기", command=self.dialog.destroy).pack(side=tk.RIGHT, padx=(4, 0))
         ttk.Label(
-            footer,
+            action_bar,
             textvariable=self.status_var,
             anchor=tk.W,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self._sync_subtitle_controls()
 
         body = ttk.Frame(self.dialog, padding=(10, 4, 10, 8))
         body.pack(fill=tk.BOTH, expand=True)
@@ -294,6 +381,38 @@ class PlaylistExplorerDialog:
         self.video_tree.bind("<Motion>", self._on_video_hover)
         self.video_tree.bind("<B1-Motion>", self._on_video_hover)
         self.video_tree.bind("<Leave>", lambda event: self._hide_thumbnail_preview())
+
+    def _selected_task_mode(self) -> str:
+        return TASK_MODE_BY_LABEL.get(self.task_mode_var.get(), "video_subtitle")
+
+    def _selected_subtitle_source(self) -> str:
+        return SUBTITLE_SOURCE_BY_LABEL.get(self.subtitle_source_var.get(), "auto")
+
+    def _selected_subtitle_language(self) -> str:
+        return "en" if self.subtitle_language_var.get() == "영어 우선" else "ko"
+
+    def _selected_subtitle_formats(self) -> List[str]:
+        return ["srt", "txt"]
+
+    def _sync_subtitle_controls(self, event=None):
+        if self._selected_task_mode() == "video":
+            self.subtitle_option_frame.pack_forget()
+            self.advanced_frame.pack_forget()
+            return
+
+        if not self.subtitle_option_frame.winfo_ismapped():
+            self.subtitle_option_frame.pack(side=tk.LEFT)
+        if self.advanced_visible_var.get():
+            self.advanced_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+
+    def _toggle_advanced_options(self):
+        visible = not self.advanced_visible_var.get()
+        self.advanced_visible_var.set(visible)
+        self.advanced_toggle.configure(text="▾ 고급 자막 설정" if visible else "▸ 고급 자막 설정")
+        if visible and self._selected_task_mode() != "video":
+            self.advanced_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        else:
+            self.advanced_frame.pack_forget()
 
     def _register_source_tab(self, frame, key: str):
         self.source_tab_keys[str(frame)] = key
@@ -684,20 +803,24 @@ class PlaylistExplorerDialog:
     def _selected_video_indices(self) -> List[int]:
         return [self.video_tree.index(item_id) for item_id in self.video_tree.selection()]
 
-    def _add_selected_videos(self):
-        items = self.model.to_download_items(
-            self._selected_video_indices(),
+    def _build_download_items(self, indices: List[int]) -> List[DLItem]:
+        return self.model.to_download_items(
+            indices,
             self.auto_subtitle,
             self.auto_scene,
+            task_mode=self._selected_task_mode(),
+            subtitle_source=self._selected_subtitle_source(),
+            subtitle_language=self._selected_subtitle_language(),
+            subtitle_formats=self._selected_subtitle_formats(),
+            subtitle_fallback_ai=self.subtitle_fallback_ai_var.get(),
         )
+
+    def _add_selected_videos(self):
+        items = self._build_download_items(self._selected_video_indices())
         self._add_items(items)
 
     def _add_all_videos(self):
-        items = self.model.to_download_items(
-            list(range(len(self.model.videos))),
-            self.auto_subtitle,
-            self.auto_scene,
-        )
+        items = self._build_download_items(list(range(len(self.model.videos))))
         self._add_items(items)
 
     def _add_items(self, items: List[DLItem]):
@@ -705,5 +828,5 @@ class PlaylistExplorerDialog:
             messagebox.showinfo("알림", "추가할 영상이 없습니다.")
             return
         self.on_add_items(items)
-        self._set_status(f"{len(items)}개 영상 대기열 추가")
-        self.on_log(f"영상 {len(items)}개 대기열에 추가")
+        self._set_status(f"{len(items)}개 항목 대기열 추가")
+        self.on_log(f"{len(items)}개 항목 대기열에 추가")

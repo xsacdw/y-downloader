@@ -8,6 +8,7 @@
 """
 
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -15,7 +16,7 @@ from typing import Callable, Optional, List
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from config import Config, Status, DLItem, SearchResult
-from utils import is_login_err, fmt_eta, parse_time_str, is_playlist_url
+from utils import is_login_err, fmt_eta, parse_time_str, is_playlist_url, sanitize_filename
 from dependencies import deps
 from threads_downloader import ThreadsDownloader, ThreadsDownloadError
 from logging_config import get_logger
@@ -770,8 +771,213 @@ class Downloader:
 
         return results
     
+    @staticmethod
+    def _subtitle_language_priority(language: str) -> List[str]:
+        if language == "en":
+            return ["en", "en-US", "en-GB", "ko", "ko-KR"]
+        return ["ko", "ko-KR", "en", "en-US", "en-GB"]
+
+    @staticmethod
+    def _pick_subtitle_track(info: dict, language: str):
+        subtitles = info.get("subtitles") or {}
+        automatic = info.get("automatic_captions") or {}
+        priority = Downloader._subtitle_language_priority(language)
+
+        def find_track(tracks, wanted):
+            if wanted in tracks:
+                return wanted
+            for lang in tracks:
+                if lang.lower().startswith(wanted.lower()):
+                    return lang
+            return ""
+
+        for wanted in priority:
+            manual_lang = find_track(subtitles, wanted)
+            if manual_lang:
+                return manual_lang, "manual"
+            automatic_lang = find_track(automatic, wanted)
+            if automatic_lang:
+                return automatic_lang, "automatic"
+
+        for tracks, kind in ((subtitles, "manual"), (automatic, "automatic")):
+            for wanted in priority:
+                fallback_lang = find_track(tracks, wanted)
+                if fallback_lang:
+                    return fallback_lang, kind
+            if tracks:
+                return next(iter(tracks)), kind
+        return "", ""
+
+    @staticmethod
+    def _subtitle_text_from_file(path: str) -> str:
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                raw = f.read()
+        except OSError:
+            return ""
+
+        lines = []
+        previous = ""
+        for line in raw.splitlines():
+            text = line.strip()
+            if not text:
+                continue
+            if text.isdigit() or "-->" in text:
+                continue
+            if text.upper().startswith("WEBVTT") or text.startswith(("NOTE", "Kind:", "Language:")):
+                continue
+            text = re.sub(r"<[^>]+>", "", text)
+            text = re.sub(r"\{\\.*?\}", "", text).strip()
+            if not text or text == previous:
+                continue
+            lines.append(text)
+            previous = text
+        return "\n".join(lines).strip()
+
+    @staticmethod
+    def _subtitle_outputs_near(base_path: str, lang: str) -> List[str]:
+        directory = os.path.dirname(base_path) or "."
+        stem = os.path.splitext(os.path.basename(base_path))[0]
+        outputs = []
+        if not os.path.isdir(directory):
+            return outputs
+        for filename in os.listdir(directory):
+            if not filename.startswith(stem + "."):
+                continue
+            if not filename.endswith((".srt", ".vtt", ".ttml", ".srv3")):
+                continue
+            if f".{lang}." not in filename and lang not in filename:
+                continue
+            outputs.append(os.path.join(directory, filename))
+        outputs.sort(key=lambda path: os.path.getmtime(path), reverse=True)
+        return outputs
+
+    def _subtitle_outtmpl(self, item: DLItem) -> str:
+        target_dir = self.save_path or os.path.join(os.path.expanduser("~"), "Downloads")
+        if item.title and not item.title.startswith("http"):
+            safe_title = sanitize_filename(item.title)
+            return os.path.join(target_dir, f"{safe_title}.%(ext)s")
+        return os.path.join(target_dir, "%(title)s.%(ext)s")
+
+    def _download_youtube_subtitles_for_item(self, item: DLItem) -> bool:
+        if not deps.has_ytdlp:
+            item.error = "yt-dlp 미설치"
+            return False
+
+        import yt_dlp
+
+        os.makedirs(self.save_path or os.path.join(os.path.expanduser("~"), "Downloads"), exist_ok=True)
+        info_opts = {
+            "quiet": True,
+            "no_warnings": True,
+        }
+        if self.cookie_path and os.path.isfile(self.cookie_path):
+            info_opts["cookiefile"] = self.cookie_path
+
+        try:
+            with yt_dlp.YoutubeDL(info_opts) as ydl:
+                info = ydl.extract_info(item.url, download=False)
+        except Exception as e:
+            item.error = str(e)[:300]
+            return False
+
+        lang, caption_kind = self._pick_subtitle_track(info or {}, item.subtitle_language)
+        if not lang:
+            item.error = "YouTube 자막 없음"
+            return False
+
+        outtmpl = self._subtitle_outtmpl(item)
+        download_opts = {
+            "outtmpl": outtmpl,
+            "skip_download": True,
+            "writesubtitles": caption_kind == "manual",
+            "writeautomaticsub": caption_kind == "automatic",
+            "subtitleslangs": [lang],
+            "subtitlesformat": "srt/vtt/best",
+            "quiet": True,
+            "no_warnings": True,
+            "restrictfilenames": False,
+            "windowsfilenames": False,
+        }
+        if self.cookie_path and os.path.isfile(self.cookie_path):
+            download_opts["cookiefile"] = self.cookie_path
+
+        try:
+            with yt_dlp.YoutubeDL(download_opts) as ydl:
+                downloaded_info = ydl.extract_info(item.url, download=True) or info
+                base_path = ydl.prepare_filename(downloaded_info)
+        except Exception as e:
+            item.error = str(e)[:300]
+            return False
+
+        subtitle_outputs = self._subtitle_outputs_near(base_path, lang)
+        if not subtitle_outputs:
+            item.error = "YouTube 자막 파일 생성 실패"
+            return False
+
+        outputs = list(subtitle_outputs)
+        formats = [fmt.lower() for fmt in getattr(item, "subtitle_formats", ["srt", "txt"])]
+        if "txt" in formats:
+            text = self._subtitle_text_from_file(subtitle_outputs[0])
+            if text:
+                txt_path = os.path.splitext(subtitle_outputs[0])[0] + ".txt"
+                with open(txt_path, "w", encoding="utf-8") as f:
+                    f.write(text + "\n")
+                outputs.append(txt_path)
+
+        if not item.output or getattr(item, "download_mode", "video") == "subtitle_only":
+            item.output = outputs[0]
+        item.progress = 100
+        setattr(item, "subtitle_outputs", outputs)
+        setattr(item, "_ai_subtitle_needed", False)
+        source_label = "수동" if caption_kind == "manual" else "자동"
+        self._on_log(f"  ✓ YouTube {source_label} 자막 저장: {os.path.basename(outputs[0])}")
+        return True
+
+    def _prepare_post_download_subtitles(self, item: DLItem) -> bool:
+        source = getattr(item, "subtitle_source", "ai")
+        if source == "ai":
+            setattr(item, "_ai_subtitle_needed", True)
+            return True
+
+        if self._download_youtube_subtitles_for_item(item):
+            return False
+
+        if source == "auto" and getattr(item, "subtitle_fallback_ai", True):
+            self._on_log("  YouTube 자막 없음 → AI 자막 생성으로 전환")
+            setattr(item, "_ai_subtitle_needed", True)
+            return True
+
+        self._on_log(f"  YouTube 자막 건너뜀: {item.error or '사용 가능한 자막 없음'}")
+        setattr(item, "_ai_subtitle_needed", False)
+        return False
+
+    def _download_subtitle_only_item(self, item: DLItem, skip_existing: bool) -> bool:
+        source = getattr(item, "subtitle_source", "auto")
+        if source in ("auto", "youtube") and self._download_youtube_subtitles_for_item(item):
+            item.status = Status.COMPLETED
+            self._on_item_progress(item, 100)
+            return True
+
+        if source == "youtube":
+            return False
+
+        if source == "auto" and not getattr(item, "subtitle_fallback_ai", True):
+            return False
+
+        self._on_log("  AI 자막 생성을 위해 오디오만 다운로드")
+        item.auto_subtitle = True
+        setattr(item, "_ai_subtitle_needed", True)
+        return self._download_media_item(item, "MP3", skip_existing)
+
     def download_item(self, item: DLItem, quality: str, skip_existing: bool) -> bool:
         """단일 항목 다운로드"""
+        if getattr(item, "download_mode", "video") == "subtitle_only":
+            return self._download_subtitle_only_item(item, skip_existing)
+        return self._download_media_item(item, quality, skip_existing)
+
+    def _download_media_item(self, item: DLItem, quality: str, skip_existing: bool) -> bool:
+        """단일 미디어 다운로드"""
         if self.is_threads_url(item.url):
             logger.info("Threads URL detected, using browser extractor: {}", item.url)
             return self._download_threads_item(item)
@@ -789,7 +995,6 @@ class Downloader:
 
         # 파일명 결정: item.title이 있으면 그대로 사용 (강의 사이트 등)
         if item.title and not item.title.startswith('http'):
-            from utils import sanitize_filename
             safe_title = sanitize_filename(item.title)
             outtmpl = os.path.join(self.save_path, f'{safe_title}.%(ext)s')
         else:
@@ -942,9 +1147,13 @@ class Downloader:
                 self._on_log(f"  ✓ 완료: {item.output}")
                 ok_count += 1
                 
-                # 자동 자막 생성 대상 수집
+                # 자막 요청 처리: YouTube 자막을 먼저 시도하고 필요한 경우만 AI 큐로 넘긴다.
                 if item.auto_subtitle and item.output:
-                    completed_items.append(item)
+                    if getattr(item, "download_mode", "video") == "subtitle_only":
+                        if getattr(item, "_ai_subtitle_needed", False):
+                            completed_items.append(item)
+                    elif self._prepare_post_download_subtitles(item):
+                        completed_items.append(item)
                 if item.auto_scene_extract and item.output:
                     scene_items.append(item)
             else:
@@ -980,7 +1189,11 @@ class Downloader:
                 if success:
                     ok_count += 1
                     if item.auto_subtitle and item.output:
-                        completed_items.append(item)
+                        if getattr(item, "download_mode", "video") == "subtitle_only":
+                            if getattr(item, "_ai_subtitle_needed", False):
+                                completed_items.append(item)
+                        elif self._prepare_post_download_subtitles(item):
+                            completed_items.append(item)
                     if item.auto_scene_extract and item.output:
                         scene_items.append(item)
                 else:
