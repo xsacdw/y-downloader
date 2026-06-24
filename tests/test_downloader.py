@@ -13,6 +13,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+
+from channel_cache import ChannelVideoCache
 
 # dependencies 모듈과 logging_config 모듈(loguru 의존)이 초기화 시 외부 패키지를
 # import하므로 downloader.py import 전에 mock한다.
@@ -248,3 +251,507 @@ class TestDownloaderSceneCallback:
         )
 
         assert seen == []
+
+
+class TestPlaylistExtraction:
+    """채널 재생목록과 재생목록 영상 추출"""
+
+    def _install_fake_ytdlp(self, monkeypatch, info):
+        calls = []
+
+        class FakeYoutubeDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=False):
+                calls.append((url, download, self.opts))
+                return info
+
+        monkeypatch.setitem(
+            sys.modules,
+            "yt_dlp",
+            SimpleNamespace(YoutubeDL=FakeYoutubeDL),
+        )
+        mock_deps.has_ytdlp = True
+        return calls
+
+    def teardown_method(self):
+        mock_deps.has_ytdlp = False
+
+    def test_extract_channel_playlists_normalizes_handle_url(self, monkeypatch):
+        info = {
+            "channel": "Test Channel",
+            "entries": [
+                {
+                    "id": "PLabc",
+                    "title": "강의 모음",
+                    "url": "https://www.youtube.com/playlist?list=PLabc",
+                    "playlist_count": 12,
+                },
+                {
+                    "id": "PLdef",
+                    "title": "Bare Playlist",
+                    "url": "PLdef",
+                    "n_entries": 3,
+                },
+            ],
+        }
+        calls = self._install_fake_ytdlp(monkeypatch, info)
+
+        dl = Downloader(save_path="/tmp")
+        playlists = dl.extract_channel_playlists("https://www.youtube.com/@test-channel")
+
+        assert calls[0][0] == "https://www.youtube.com/@test-channel/playlists"
+        assert playlists == [
+            {
+                "url": "https://www.youtube.com/playlist?list=PLabc",
+                "title": "강의 모음",
+                "id": "PLabc",
+                "channel": "Test Channel",
+                "video_count": 12,
+                "index": 1,
+            },
+            {
+                "url": "https://www.youtube.com/playlist?list=PLdef",
+                "title": "Bare Playlist",
+                "id": "PLdef",
+                "channel": "Test Channel",
+                "video_count": 3,
+                "index": 2,
+            },
+        ]
+
+    def test_extract_playlist_items_expands_video_ids_and_metadata(self, monkeypatch):
+        info = {
+            "entries": [
+                {
+                    "id": "abc123",
+                    "url": "abc123",
+                    "title": "첫 번째 영상",
+                    "channel": "Test Channel",
+                    "duration": 65,
+                    "view_count": 1234,
+                    "upload_date": "20240601",
+                    "thumbnail": "https://i.ytimg.com/vi/abc123/hqdefault.jpg",
+                },
+                {
+                    "id": "xyz789",
+                    "webpage_url": "https://youtu.be/xyz789",
+                    "title": "두 번째 영상",
+                    "uploader": "Uploader",
+                    "duration": 3661,
+                    "view_count": 1000000,
+                    "timestamp": 1719878400,
+                    "thumbnails": [
+                        {"url": "https://i.ytimg.com/vi/xyz789/default.jpg"},
+                        {"url": "https://i.ytimg.com/vi/xyz789/maxresdefault.jpg"},
+                    ],
+                },
+            ],
+        }
+        self._install_fake_ytdlp(monkeypatch, info)
+
+        dl = Downloader(save_path="/tmp")
+        items = dl.extract_playlist_items("https://www.youtube.com/playlist?list=PLabc")
+
+        assert items[0] == {
+            "url": "https://www.youtube.com/watch?v=abc123",
+            "title": "첫 번째 영상",
+            "index": 1,
+            "channel": "Test Channel",
+            "duration": "1:05",
+            "duration_seconds": 65,
+            "view_count": 1234,
+            "view_count_text": "1.2K",
+            "upload_date": "2024-06-01",
+            "upload_timestamp": 1717200000,
+            "thumbnail": "https://i.ytimg.com/vi/abc123/hqdefault.jpg",
+        }
+        assert items[1]["url"] == "https://youtu.be/xyz789"
+        assert items[1]["channel"] == "Uploader"
+        assert items[1]["duration"] == "1:01:01"
+        assert items[1]["view_count_text"] == "1.0M"
+        assert items[1]["upload_date"] == "2024-07-02"
+        assert items[1]["thumbnail"] == "https://i.ytimg.com/vi/xyz789/maxresdefault.jpg"
+
+    def test_extract_playlist_items_adds_thumbnail_fallback_from_video_id(self, monkeypatch):
+        info = {
+            "entries": [
+                {
+                    "id": "fallback12",
+                    "url": "fallback12",
+                    "title": "썸네일 fallback 영상",
+                },
+            ],
+        }
+        self._install_fake_ytdlp(monkeypatch, info)
+
+        dl = Downloader(save_path="/tmp")
+        items = dl.extract_playlist_items("https://www.youtube.com/playlist?list=PLabc")
+
+        assert items[0]["thumbnail"] == "https://i.ytimg.com/vi/fallback12/hqdefault.jpg"
+
+    def test_extract_channel_videos_loads_all_entries_from_plain_videos_tab(self, monkeypatch):
+        info = {
+            "entries": [
+                {
+                    "id": f"video{i}",
+                    "title": f"영상 {i}",
+                    "thumbnails": [{"url": f"https://i.ytimg.com/vi/video{i}/hqdefault.jpg"}],
+                }
+                for i in range(130)
+            ],
+        }
+        calls = self._install_fake_ytdlp(monkeypatch, info)
+
+        dl = Downloader(save_path="/tmp", channel_cache_enabled=False)
+
+        latest = dl.extract_channel_videos("https://www.youtube.com/@test-channel", "latest")
+
+        assert calls[0][0] == "https://www.youtube.com/@test-channel/videos"
+        assert len(latest) == 130
+        assert latest[0]["title"] == "영상 0"
+        assert latest[-1]["title"] == "영상 129"
+
+    def test_channel_tab_url_normalizes_youtube_channel_tabs(self):
+        base = "https://www.youtube.com/@test-channel"
+
+        assert Downloader._channel_tab_url(base, "videos") == (
+            "https://www.youtube.com/@test-channel/videos"
+        )
+        assert Downloader._channel_tab_url(base + "/videos", "shorts") == (
+            "https://www.youtube.com/@test-channel/shorts"
+        )
+        assert Downloader._channel_tab_url(base + "/shorts", "streams") == (
+            "https://www.youtube.com/@test-channel/streams"
+        )
+        assert Downloader._channel_tab_url(base + "/featured", "community") == (
+            "https://www.youtube.com/@test-channel/community"
+        )
+
+    @pytest.mark.parametrize(
+        ("tab", "expected_url"),
+        [
+            ("videos", "https://www.youtube.com/@test-channel/videos"),
+            ("shorts", "https://www.youtube.com/@test-channel/shorts"),
+            ("streams", "https://www.youtube.com/@test-channel/streams"),
+        ],
+    )
+    def test_extract_channel_tab_videos_uses_requested_youtube_tab(
+        self,
+        monkeypatch,
+        tab,
+        expected_url,
+    ):
+        info = {
+            "entries": [
+                {
+                    "id": f"{tab}-1",
+                    "title": f"{tab} 영상",
+                    "url": f"https://www.youtube.com/watch?v={tab}-1",
+                },
+            ],
+        }
+        calls = self._install_fake_ytdlp(monkeypatch, info)
+
+        dl = Downloader(save_path="/tmp", channel_cache_enabled=False)
+        items = dl.extract_channel_tab_videos("https://www.youtube.com/@test-channel", tab)
+
+        assert calls[0][0] == expected_url
+        assert items[0]["title"] == f"{tab} 영상"
+
+    def test_extract_channel_videos_date_reverses_latest_order_when_dates_are_missing(self, monkeypatch):
+        info = {
+            "entries": [
+                {"id": "new333", "title": "최신 영상"},
+                {"id": "middle222", "title": "중간 영상"},
+                {"id": "old111", "title": "오래된 영상"},
+            ],
+        }
+        self._install_fake_ytdlp(monkeypatch, info)
+
+        dl = Downloader(save_path="/tmp", channel_cache_enabled=False)
+
+        date = dl.extract_channel_videos("https://www.youtube.com/@test-channel", "date")
+
+        assert [item["title"] for item in date] == ["오래된 영상", "중간 영상", "최신 영상"]
+
+    def test_extract_channel_videos_popular_enriches_missing_view_counts(self, monkeypatch):
+        channel_info = {
+            "entries": [
+                {"id": "low111", "title": "낮은 조회수", "url": "https://www.youtube.com/watch?v=low111"},
+                {"id": "high222", "title": "높은 조회수", "url": "https://www.youtube.com/watch?v=high222"},
+                {"id": "mid333", "title": "중간 조회수", "url": "https://www.youtube.com/watch?v=mid333"},
+            ],
+        }
+        video_info = {
+            "https://www.youtube.com/watch?v=low111": {
+                "id": "low111",
+                "title": "낮은 조회수",
+                "webpage_url": "https://www.youtube.com/watch?v=low111",
+                "view_count": 10,
+                "upload_date": "20240101",
+                "thumbnail": "https://i.ytimg.com/vi/low111/maxresdefault.jpg",
+            },
+            "https://www.youtube.com/watch?v=high222": {
+                "id": "high222",
+                "title": "높은 조회수",
+                "webpage_url": "https://www.youtube.com/watch?v=high222",
+                "view_count": 300,
+                "upload_date": "20240201",
+                "thumbnail": "https://i.ytimg.com/vi/high222/maxresdefault.jpg",
+            },
+            "https://www.youtube.com/watch?v=mid333": {
+                "id": "mid333",
+                "title": "중간 조회수",
+                "webpage_url": "https://www.youtube.com/watch?v=mid333",
+                "view_count": 100,
+                "upload_date": "20240301",
+                "thumbnail": "https://i.ytimg.com/vi/mid333/maxresdefault.jpg",
+            },
+        }
+        calls = []
+
+        class FakeYoutubeDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=False):
+                calls.append((url, download, self.opts))
+                if url.endswith("/videos"):
+                    return channel_info
+                return video_info[url]
+
+        monkeypatch.setitem(
+            sys.modules,
+            "yt_dlp",
+            SimpleNamespace(YoutubeDL=FakeYoutubeDL),
+        )
+        mock_deps.has_ytdlp = True
+
+        dl = Downloader(save_path="/tmp", channel_cache_enabled=False)
+
+        popular = dl.extract_channel_videos("https://www.youtube.com/@test-channel", "popular")
+
+        assert calls[0][0] == "https://www.youtube.com/@test-channel/videos"
+        assert {call[0] for call in calls[1:]} == set(video_info)
+        assert [item["title"] for item in popular] == ["높은 조회수", "중간 조회수", "낮은 조회수"]
+        assert popular[0]["view_count"] == 300
+        assert popular[0]["upload_date"] == "2024-02-01"
+        assert popular[0]["thumbnail"] == "https://i.ytimg.com/vi/high222/maxresdefault.jpg"
+
+    def test_extract_channel_videos_reuses_cached_video_list(self, monkeypatch, tmp_path):
+        info = {
+            "entries": [
+                {"id": "a", "title": "A", "url": "https://www.youtube.com/watch?v=a"},
+                {"id": "b", "title": "B", "url": "https://www.youtube.com/watch?v=b"},
+            ],
+        }
+        calls = self._install_fake_ytdlp(monkeypatch, info)
+        cache = ChannelVideoCache(tmp_path / "cache.db", list_ttl_seconds=10**12)
+
+        dl = Downloader(save_path="/tmp", channel_cache=cache)
+
+        first = dl.extract_channel_videos("https://www.youtube.com/@test-channel", "latest")
+        second = dl.extract_channel_videos("https://www.youtube.com/@test-channel", "latest")
+
+        assert [item["title"] for item in first] == ["A", "B"]
+        assert [item["title"] for item in second] == ["A", "B"]
+        assert len(calls) == 1
+
+    def test_extract_channel_tab_videos_keeps_cache_per_youtube_tab(self, monkeypatch, tmp_path):
+        calls = []
+
+        class FakeYoutubeDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=False):
+                calls.append(url)
+                tab = url.rsplit("/", 1)[-1]
+                return {
+                    "entries": [
+                        {
+                            "id": f"{tab}-1",
+                            "title": f"{tab} item",
+                            "url": f"https://www.youtube.com/watch?v={tab}-1",
+                        }
+                    ],
+                }
+
+        monkeypatch.setitem(
+            sys.modules,
+            "yt_dlp",
+            SimpleNamespace(YoutubeDL=FakeYoutubeDL),
+        )
+        mock_deps.has_ytdlp = True
+        cache = ChannelVideoCache(tmp_path / "cache.db", list_ttl_seconds=10**12)
+        dl = Downloader(save_path="/tmp", channel_cache=cache)
+
+        videos_first = dl.extract_channel_tab_videos("https://www.youtube.com/@test-channel", "videos")
+        shorts_first = dl.extract_channel_tab_videos("https://www.youtube.com/@test-channel", "shorts")
+        videos_second = dl.extract_channel_tab_videos("https://www.youtube.com/@test-channel", "videos")
+        shorts_second = dl.extract_channel_tab_videos("https://www.youtube.com/@test-channel", "shorts")
+
+        assert [item["title"] for item in videos_first] == ["videos item"]
+        assert [item["title"] for item in shorts_first] == ["shorts item"]
+        assert [item["title"] for item in videos_second] == ["videos item"]
+        assert [item["title"] for item in shorts_second] == ["shorts item"]
+        assert calls == [
+            "https://www.youtube.com/@test-channel/videos",
+            "https://www.youtube.com/@test-channel/shorts",
+        ]
+
+    def test_extract_channel_videos_force_refresh_bypasses_cache(self, monkeypatch, tmp_path):
+        call_count = {"value": 0}
+
+        class FakeYoutubeDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=False):
+                call_count["value"] += 1
+                return {
+                    "entries": [
+                        {
+                            "id": f"v{call_count['value']}",
+                            "title": f"영상 {call_count['value']}",
+                            "url": f"https://www.youtube.com/watch?v=v{call_count['value']}",
+                        }
+                    ],
+                }
+
+        monkeypatch.setitem(
+            sys.modules,
+            "yt_dlp",
+            SimpleNamespace(YoutubeDL=FakeYoutubeDL),
+        )
+        mock_deps.has_ytdlp = True
+        cache = ChannelVideoCache(tmp_path / "cache.db", list_ttl_seconds=10**12)
+        dl = Downloader(save_path="/tmp", channel_cache=cache)
+
+        first = dl.extract_channel_videos("https://www.youtube.com/@test-channel", "latest")
+        second = dl.extract_channel_videos(
+            "https://www.youtube.com/@test-channel",
+            "latest",
+            force_refresh=True,
+        )
+
+        assert [item["title"] for item in first] == ["영상 1"]
+        assert [item["title"] for item in second] == ["영상 2"]
+        assert call_count["value"] == 2
+
+    def test_extract_channel_videos_popular_reuses_cached_view_counts(self, monkeypatch, tmp_path):
+        cache = ChannelVideoCache(tmp_path / "cache.db", list_ttl_seconds=10**12)
+        channel_url = "https://www.youtube.com/@test-channel/videos"
+        cache.save_channel_videos(
+            channel_url,
+            [
+                {
+                    "url": "https://www.youtube.com/watch?v=low",
+                    "title": "낮은 조회수",
+                    "index": 1,
+                    "view_count": 10,
+                    "view_count_text": "10",
+                    "metadata_fetched_at": 100,
+                },
+                {
+                    "url": "https://www.youtube.com/watch?v=high",
+                    "title": "높은 조회수",
+                    "index": 2,
+                    "view_count": 300,
+                    "view_count_text": "300",
+                    "metadata_fetched_at": 100,
+                },
+            ],
+            fetched_at=100,
+        )
+
+        class FailingYoutubeDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=False):
+                raise AssertionError("cache hit should not call yt-dlp")
+
+        monkeypatch.setitem(
+            sys.modules,
+            "yt_dlp",
+            SimpleNamespace(YoutubeDL=FailingYoutubeDL),
+        )
+        mock_deps.has_ytdlp = True
+
+        dl = Downloader(save_path="/tmp", channel_cache=cache)
+
+        popular = dl.extract_channel_videos("https://www.youtube.com/@test-channel", "popular")
+
+        assert [item["title"] for item in popular] == ["높은 조회수", "낮은 조회수"]
+
+    def test_sort_playlist_items_supports_video_browsing_columns(self):
+        items = [
+            {
+                "title": "Beta",
+                "index": 2,
+                "upload_timestamp": 10,
+                "duration_seconds": 60,
+                "view_count": 300,
+            },
+            {
+                "title": "Alpha",
+                "index": 1,
+                "upload_timestamp": 20,
+                "duration_seconds": 30,
+                "view_count": 1000,
+            },
+        ]
+
+        assert [i["title"] for i in Downloader.sort_playlist_items(items, "title")] == [
+            "Alpha",
+            "Beta",
+        ]
+        assert [i["title"] for i in Downloader.sort_playlist_items(items, "upload_date", True)] == [
+            "Alpha",
+            "Beta",
+        ]
+        assert [i["title"] for i in Downloader.sort_playlist_items(items, "duration")] == [
+            "Alpha",
+            "Beta",
+        ]
+        assert [i["title"] for i in Downloader.sort_playlist_items(items, "views", True)] == [
+            "Alpha",
+            "Beta",
+        ]
+        assert [i["title"] for i in Downloader.sort_playlist_items(items, "index")] == [
+            "Alpha",
+            "Beta",
+        ]

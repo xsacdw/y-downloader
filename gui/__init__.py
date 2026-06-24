@@ -36,6 +36,7 @@ from gui.scrape_tab import create_scrape_tab
 from gui.dialogs import (show_speaker_edit_dialog,
                           show_global_speaker_edit_dialog,
                           show_dropbox_auth_dialog)
+from gui.playlist_explorer import PlaylistExplorerDialog
 
 
 class App:
@@ -420,44 +421,31 @@ class App:
 
         self._log(f"대기열 추가: {url[:50]}")
 
+    def _add_explorer_items_to_queue(self, items: List[DLItem]):
+        self.dl_queue.extend(items)
+        self._update_dl_tree()
+        self._update_status(f"{len(items)}개 영상 대기열 추가")
+
     def _extract_playlist(self):
         url = self.dl_url_entry.get().strip()
         if not url:
             messagebox.showwarning("경고", "URL을 입력하세요.")
             return
 
-        self._update_status("플레이리스트 추출 중...")
-        auto_subtitle = self.dl_auto_subtitle.get()
-        auto_scene = self.dl_auto_scene.get()
-
-        def extract():
-            downloader = Downloader(
+        PlaylistExplorerDialog(
+            self.root,
+            url=url,
+            downloader_factory=lambda: Downloader(
                 save_path=self.settings.get('save_path', ''),
                 cookie_path=self.settings.get('cookie_path', ''),
                 on_log=self._log
-            )
-            items = downloader.extract_playlist_items(url)
-            if items:
-                new_items = []
-                for item_data in items:
-                    item = DLItem(url=item_data['url'], title=item_data['title'])
-                    item.auto_subtitle = auto_subtitle
-                    item.auto_scene_extract = auto_scene
-                    item.is_playlist = True
-                    item.playlist_index = item_data['index']
-                    new_items.append(item)
-
-                count = len(new_items)
-                def add_items():
-                    self.dl_queue.extend(new_items)
-                    self._update_dl_tree()
-                    self._update_status(f"{count}개 영상 추출 완료")
-                self.root.after(0, add_items)
-                self._log(f"플레이리스트에서 {count}개 영상 추출")
-            else:
-                self.root.after(0, lambda: self._update_status("추출 실패"))
-
-        threading.Thread(target=extract, daemon=True).start()
+            ),
+            on_add_items=self._add_explorer_items_to_queue,
+            auto_subtitle=self.dl_auto_subtitle.get(),
+            auto_scene=self.dl_auto_scene.get(),
+            on_status=self._update_status,
+            on_log=self._log,
+        )
 
     def _start_download(self):
         # Reset CANCELLED/FAILED items so Enter can restart after Esc stop

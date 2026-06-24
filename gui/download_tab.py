@@ -69,7 +69,7 @@ def create_download_tab(app):
 
     ttk.Button(btn_row, text="+ 대기열 추가",
                command=app._add_to_dl_queue).pack(side=tk.LEFT, padx=2)
-    ttk.Button(btn_row, text="📋 플레이리스트 추출",
+    ttk.Button(btn_row, text="📺 채널/플레이리스트 탐색",
                command=app._extract_playlist).pack(side=tk.LEFT, padx=2)
     ttk.Button(btn_row, text="▶ 시작",
                command=app._start_download).pack(side=tk.LEFT, padx=2)

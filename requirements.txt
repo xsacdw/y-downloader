@@ -9,3 +9,4 @@ keyring
 beautifulsoup4
 requests
 playwright
+Pillow

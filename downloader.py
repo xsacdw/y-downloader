@@ -9,7 +9,10 @@
 
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from typing import Callable, Optional, List
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 from config import Config, Status, DLItem, SearchResult
 from utils import is_login_err, fmt_eta, parse_time_str, is_playlist_url
@@ -23,6 +26,16 @@ logger = get_logger(__name__)
 class Downloader:
     """다운로드 관리자"""
 
+    CHANNEL_TAB_PATHS = {
+        "videos": "videos",
+        "shorts": "shorts",
+        "streams": "streams",
+        "live": "streams",
+        "playlists": "playlists",
+        "community": "community",
+        "posts": "community",
+    }
+
     def __init__(self,
                  save_path: str,
                  cookie_path: str = "",
@@ -32,7 +45,9 @@ class Downloader:
                  on_status: Optional[Callable] = None,
                  on_complete: Optional[Callable] = None,
                  on_item_progress: Optional[Callable] = None,
-                 on_queue_update: Optional[Callable] = None):
+                 on_queue_update: Optional[Callable] = None,
+                 channel_cache=None,
+                 channel_cache_enabled: bool = True):
 
         self.save_path = save_path
         self.cookie_path = cookie_path
@@ -43,6 +58,8 @@ class Downloader:
         self._on_complete = on_complete or (lambda ok, fail: None)
         self._on_item_progress = on_item_progress or (lambda item, progress: None)
         self._on_queue_update = on_queue_update or (lambda: None)
+        self._channel_cache = channel_cache
+        self._channel_cache_enabled = channel_cache_enabled
 
         self._cancel = False
         self._lock = threading.Lock()
@@ -56,6 +73,201 @@ class Downloader:
     def is_threads_url(url: str) -> bool:
         """Threads URL 여부"""
         return ThreadsDownloader.is_threads_url(url)
+
+    def _get_channel_cache(self):
+        if not self._channel_cache_enabled:
+            return None
+        if self._channel_cache is None:
+            from channel_cache import ChannelVideoCache
+            self._channel_cache = ChannelVideoCache()
+        return self._channel_cache
+
+    @staticmethod
+    def is_channel_url(url: str) -> bool:
+        """YouTube 채널 URL 여부"""
+        parsed = urlparse(url)
+        host = parsed.netloc.lower()
+        if "youtube.com" not in host:
+            return False
+        path = parsed.path.strip("/")
+        if not path:
+            return False
+        if path.startswith(("watch", "playlist", "shorts")):
+            return False
+        first = path.split("/", 1)[0]
+        return first.startswith("@") or first in {"channel", "c", "user"}
+
+    @staticmethod
+    def _channel_playlists_url(url: str) -> str:
+        """채널 URL을 YouTube 재생목록 탭 URL로 변환"""
+        return Downloader._channel_tab_url(url, "playlists")
+
+    @staticmethod
+    def _channel_videos_url(url: str, sort_mode: str = "latest") -> str:
+        """채널 URL을 YouTube 영상 탭 URL로 변환"""
+        return Downloader._channel_tab_url(url, "videos")
+
+    @staticmethod
+    def _channel_tab_url(url: str, tab: str = "videos") -> str:
+        """채널 URL을 지정한 YouTube 채널 탭 URL로 변환"""
+        tab_path = Downloader.CHANNEL_TAB_PATHS.get(tab, tab)
+        parsed = urlparse(url)
+        parts = [p for p in parsed.path.split("/") if p]
+        known_tabs = {
+            "featured",
+            *Downloader.CHANNEL_TAB_PATHS,
+            *Downloader.CHANNEL_TAB_PATHS.values(),
+        }
+        if parts and parts[-1] in known_tabs:
+            parts = parts[:-1]
+        parts.append(tab_path)
+        return urlunparse((parsed.scheme or "https", parsed.netloc, "/" + "/".join(parts), "", "", ""))
+
+    @staticmethod
+    def _format_duration_seconds(duration) -> tuple[str, int]:
+        """초 단위 duration을 표시 문자열과 정렬용 초로 변환"""
+        try:
+            seconds = int(duration or 0)
+        except (TypeError, ValueError):
+            return "?", 0
+        if seconds <= 0:
+            return "?", 0
+        mins, secs = divmod(seconds, 60)
+        hours, mins = divmod(mins, 60)
+        if hours:
+            return f"{hours}:{mins:02d}:{secs:02d}", seconds
+        return f"{mins}:{secs:02d}", seconds
+
+    @staticmethod
+    def _format_view_count(view_count) -> tuple[int, str]:
+        """조회수를 정렬용 숫자와 표시 문자열로 변환"""
+        try:
+            count = int(view_count or 0)
+        except (TypeError, ValueError):
+            return 0, ""
+        if count >= 1000000:
+            return count, f"{count / 1000000:.1f}M"
+        if count >= 1000:
+            return count, f"{count / 1000:.1f}K"
+        return count, str(count) if count else ""
+
+    @staticmethod
+    def _format_upload_date(entry: dict) -> tuple[str, int]:
+        """yt-dlp 날짜 필드를 표시 날짜와 UTC timestamp로 변환"""
+        upload_date = entry.get("upload_date") or ""
+        timestamp = entry.get("release_timestamp") or entry.get("timestamp") or 0
+        if upload_date:
+            try:
+                dt = datetime.strptime(upload_date, "%Y%m%d").replace(tzinfo=timezone.utc)
+                return dt.strftime("%Y-%m-%d"), int(dt.timestamp())
+            except Exception:
+                return upload_date, 0
+        if timestamp:
+            try:
+                dt = datetime.fromtimestamp(int(timestamp), tz=timezone.utc)
+                return dt.strftime("%Y-%m-%d"), int(timestamp)
+            except Exception:
+                return "", 0
+        return "", 0
+
+    @staticmethod
+    def _video_url_from_entry(entry: dict, fallback_url: str = "") -> str:
+        """yt-dlp flat entry의 bare id/url을 다운로드 가능한 영상 URL로 변환"""
+        raw_url = entry.get("webpage_url") or entry.get("url") or entry.get("id") or fallback_url
+        if not raw_url:
+            return fallback_url
+        if str(raw_url).startswith(("http://", "https://")):
+            return str(raw_url)
+        return f"https://www.youtube.com/watch?v={raw_url}"
+
+    @staticmethod
+    def _video_id_from_entry(entry: dict) -> str:
+        """yt-dlp entry에서 썸네일 fallback에 쓸 영상 ID를 추출"""
+        raw_id = entry.get("id") or ""
+        if raw_id and not str(raw_id).startswith(("http://", "https://")):
+            return str(raw_id)
+
+        raw_url = entry.get("webpage_url") or entry.get("url") or ""
+        if str(raw_url).startswith(("http://", "https://")):
+            parsed = urlparse(str(raw_url))
+            video_id = parse_qs(parsed.query).get("v", [""])[0]
+            if video_id:
+                return video_id
+            if "youtu.be" in parsed.netloc:
+                return parsed.path.strip("/")
+        elif raw_url:
+            return str(raw_url)
+        return ""
+
+    @classmethod
+    def _thumbnail_url_from_entry(cls, entry: dict) -> str:
+        """yt-dlp entry에서 표시 가능한 썸네일 URL을 추출"""
+        thumbnail = entry.get("thumbnail") or ""
+        if thumbnail:
+            return thumbnail
+
+        thumbnails = entry.get("thumbnails") or []
+        if isinstance(thumbnails, dict):
+            thumbnails = list(thumbnails.values())
+        if isinstance(thumbnails, list):
+            for candidate in reversed(thumbnails):
+                if isinstance(candidate, dict) and candidate.get("url"):
+                    return candidate["url"]
+
+        video_id = cls._video_id_from_entry(entry)
+        if video_id:
+            return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+        return ""
+
+    @staticmethod
+    def _playlist_url_from_entry(entry: dict) -> str:
+        """yt-dlp flat playlist entry의 id/url을 재생목록 URL로 변환"""
+        raw_url = entry.get("webpage_url") or entry.get("url") or ""
+        playlist_id = entry.get("id") or ""
+        if raw_url and str(raw_url).startswith(("http://", "https://")):
+            return str(raw_url)
+        if raw_url:
+            parsed = urlparse(str(raw_url))
+            query_id = parse_qs(parsed.query).get("list", [""])[0]
+            playlist_id = query_id or str(raw_url)
+        if playlist_id:
+            return f"https://www.youtube.com/playlist?list={playlist_id}"
+        return ""
+
+    @classmethod
+    def _playlist_item_from_entry(cls, entry: dict, index: int, fallback_url: str = "") -> dict:
+        duration, duration_seconds = cls._format_duration_seconds(entry.get("duration"))
+        view_count, view_count_text = cls._format_view_count(entry.get("view_count"))
+        upload_date, upload_timestamp = cls._format_upload_date(entry)
+        return {
+            "url": cls._video_url_from_entry(entry, fallback_url),
+            "title": entry.get("title", f"Video {index}"),
+            "index": index,
+            "channel": entry.get("channel", entry.get("uploader", "")),
+            "duration": duration,
+            "duration_seconds": duration_seconds,
+            "view_count": view_count,
+            "view_count_text": view_count_text,
+            "upload_date": upload_date,
+            "upload_timestamp": upload_timestamp,
+            "thumbnail": cls._thumbnail_url_from_entry(entry),
+        }
+
+    @staticmethod
+    def sort_playlist_items(items: List[dict], column: str, reverse: bool = False) -> List[dict]:
+        """재생목록 영상 목록을 GUI 정렬 기준으로 정렬"""
+        def sort_key(item: dict):
+            if column == "title":
+                return (item.get("title") or "").lower()
+            if column == "upload_date":
+                return item.get("upload_timestamp") or 0
+            if column == "duration":
+                return item.get("duration_seconds") or 0
+            if column == "views":
+                return item.get("view_count") or 0
+            return item.get("index") or 0
+
+        return sorted(items, key=sort_key, reverse=reverse)
 
     def _download_threads_item(self, item: DLItem) -> bool:
         """Threads 게시글 다운로드 (yt-dlp 미지원 우회)"""
@@ -87,6 +299,225 @@ class Downloader:
             item.error = str(e)[:300]
             logger.error("Threads download failed for {}: {}", item.url, item.error)
             return False
+
+    def extract_channel_playlists(self, url: str) -> List[dict]:
+        """채널 URL에서 재생목록 목록 추출"""
+        if not self.is_channel_url(url):
+            return []
+        if not deps.has_ytdlp:
+            logger.warning("yt-dlp not available for channel playlist extraction")
+            return []
+
+        import yt_dlp
+
+        target_url = self._channel_playlists_url(url)
+        logger.info("Extracting channel playlists from: {}", target_url)
+        playlists = []
+
+        opts = {
+            'extract_flat': True,
+            'quiet': True,
+            'no_warnings': True,
+        }
+
+        if self.cookie_path and os.path.isfile(self.cookie_path):
+            opts['cookiefile'] = self.cookie_path
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target_url, download=False)
+                channel = info.get("channel") or info.get("uploader") or info.get("title", "")
+
+                for idx, entry in enumerate(info.get("entries") or [], 1):
+                    if not entry:
+                        continue
+                    playlist_url = self._playlist_url_from_entry(entry)
+                    if not playlist_url:
+                        continue
+                    playlists.append({
+                        "url": playlist_url,
+                        "title": entry.get("title", f"Playlist {idx}"),
+                        "id": entry.get("id", ""),
+                        "channel": entry.get("channel", entry.get("uploader", channel)),
+                        "video_count": int(
+                            entry.get("playlist_count")
+                            or entry.get("n_entries")
+                            or entry.get("video_count")
+                            or 0
+                        ),
+                        "index": idx,
+                    })
+            logger.info("Extracted {} playlists from channel", len(playlists))
+        except Exception as e:
+            logger.error("Channel playlist extraction failed for {}: {}", url, str(e)[:200])
+            self._on_log(f"채널 재생목록 추출 실패: {str(e)[:100]}")
+
+        return playlists
+
+    def extract_channel_videos(
+        self,
+        url: str,
+        sort_mode: str = "latest",
+        force_refresh: bool = False,
+    ) -> List[dict]:
+        """채널 URL에서 전체 영상 목록 추출"""
+        return self.extract_channel_tab_videos(
+            url,
+            tab="videos",
+            sort_mode=sort_mode,
+            force_refresh=force_refresh,
+        )
+
+    def extract_channel_tab_videos(
+        self,
+        url: str,
+        tab: str = "videos",
+        sort_mode: str = "latest",
+        force_refresh: bool = False,
+    ) -> List[dict]:
+        """채널 URL에서 지정한 YouTube 탭의 영상 목록 추출"""
+        if not self.is_channel_url(url):
+            return []
+        if not deps.has_ytdlp:
+            logger.warning("yt-dlp not available for channel video extraction")
+            return []
+
+        import yt_dlp
+
+        target_url = self._channel_tab_url(url, tab)
+        cache = self._get_channel_cache()
+        items = []
+
+        if cache is not None and not force_refresh:
+            cached_items = cache.get_channel_videos(target_url)
+            if cached_items is not None:
+                items = cached_items
+                self._on_log(f"채널 {tab} 캐시 사용: {len(items)}개")
+
+        if not items:
+            items = self._fetch_channel_video_list(yt_dlp, target_url)
+            if cache is not None:
+                cache.save_channel_videos(target_url, items)
+
+        return self._sort_channel_videos(items, sort_mode, cache, target_url)
+
+    def _fetch_channel_video_list(self, yt_dlp, target_url: str) -> List[dict]:
+        logger.info("Extracting channel videos from: {}", target_url)
+        items = []
+
+        opts = {
+            'extract_flat': True,
+            'quiet': True,
+            'no_warnings': True,
+            'ignoreerrors': True,
+        }
+
+        if self.cookie_path and os.path.isfile(self.cookie_path):
+            opts['cookiefile'] = self.cookie_path
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target_url, download=False)
+                for idx, entry in enumerate(info.get("entries") or [], 1):
+                    if entry:
+                        items.append(self._playlist_item_from_entry(entry, idx, target_url))
+            logger.info("Extracted {} channel videos", len(items))
+        except Exception as e:
+            logger.error("Channel video extraction failed for {}: {}", target_url, str(e)[:200])
+            self._on_log(f"채널 영상 추출 실패: {str(e)[:100]}")
+
+        return items
+
+    def _sort_channel_videos(self, items: List[dict], sort_mode: str, cache, cache_key: str) -> List[dict]:
+        if sort_mode == "popular":
+            if not all(item.get("view_count") for item in items):
+                self._on_log(
+                    "인기순 정렬을 위해 조회수 메타데이터를 확인 중입니다. "
+                    "처음 한 번은 시간이 걸리고, 다음부터는 캐시를 사용합니다."
+                )
+                items = self._enrich_video_metadata(items, cache, cache_key)
+            return self.sort_playlist_items(items, "views", True)
+
+        if sort_mode in {"date", "oldest"}:
+            if any(item.get("upload_timestamp") for item in items):
+                return self.sort_playlist_items(items, "upload_date", False)
+            return list(reversed(items))
+
+        if any(item.get("upload_timestamp") for item in items):
+            return self.sort_playlist_items(items, "upload_date", True)
+        return items
+
+    def _enrich_video_metadata(self, items: List[dict], cache=None, cache_key: str = "") -> List[dict]:
+        """flat 채널 항목에 없는 조회수/업로드일/고해상도 썸네일을 보강"""
+        if not items:
+            return []
+
+        enriched: List[Optional[dict]] = [None] * len(items)
+        to_fetch = [
+            (idx, item)
+            for idx, item in enumerate(items)
+            if not item.get("view_count")
+        ]
+        for idx, item in enumerate(items):
+            if item.get("view_count"):
+                enriched[idx] = item
+
+        if not to_fetch:
+            return items
+
+        max_workers = min(4, len(items))
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(self._extract_single_video_metadata, item): idx
+                for idx, item in to_fetch
+            }
+            for done_count, future in enumerate(as_completed(futures), 1):
+                idx = futures[future]
+                try:
+                    enriched[idx] = future.result()
+                    if cache is not None and cache_key and enriched[idx]:
+                        cache.save_video_metadata(cache_key, enriched[idx])
+                except Exception as e:
+                    logger.warning(
+                        "Video metadata enrichment failed for {}: {}",
+                        items[idx].get("url", ""),
+                        str(e)[:120],
+                    )
+                    enriched[idx] = items[idx]
+
+                if done_count % 20 == 0 or done_count == len(to_fetch):
+                    self._on_log(f"조회수 메타데이터 확인 중... {done_count}/{len(to_fetch)}")
+
+        return [item if item is not None else items[idx] for idx, item in enumerate(enriched)]
+
+    def _extract_single_video_metadata(self, item: dict) -> dict:
+        url = item.get("url", "")
+        if not url:
+            return item
+
+        import yt_dlp
+
+        opts = {
+            'quiet': True,
+            'no_warnings': True,
+            'skip_download': True,
+            'noplaylist': True,
+            'ignoreerrors': True,
+        }
+
+        if self.cookie_path and os.path.isfile(self.cookie_path):
+            opts['cookiefile'] = self.cookie_path
+
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+
+        if not info:
+            return item
+
+        enriched = self._playlist_item_from_entry(info, int(item.get("index") or 0), url)
+        enriched["index"] = int(item.get("index") or enriched.get("index") or 0)
+        return enriched
     
     def extract_playlist_items(self, url: str) -> List[dict]:
         """플레이리스트/채널에서 개별 영상 URL 추출"""
@@ -115,18 +546,10 @@ class Downloader:
                 if 'entries' in info:
                     for idx, entry in enumerate(info['entries']):
                         if entry:
-                            items.append({
-                                'url': entry.get('url') or f"https://www.youtube.com/watch?v={entry.get('id')}",
-                                'title': entry.get('title', f'Video {idx + 1}'),
-                                'index': idx + 1
-                            })
+                            items.append(self._playlist_item_from_entry(entry, idx + 1, url))
                 else:
                     # 단일 영상
-                    items.append({
-                        'url': url,
-                        'title': info.get('title', 'Video'),
-                        'index': 1
-                    })
+                    items.append(self._playlist_item_from_entry(info, 1, url))
             logger.info("Extracted {} items from playlist", len(items))
         except Exception as e:
             logger.error("Playlist extraction failed for {}: {}", url, str(e)[:200])
