@@ -21,8 +21,9 @@ def create_download_tab(app):
     url_row.pack(fill=tk.X, pady=2)
 
     ttk.Label(url_row, text="URL:").pack(side=tk.LEFT)
-    app.dl_url_entry = ttk.Entry(url_row)
+    app.dl_url_entry = ttk.Entry(url_row, takefocus=True)
     app.dl_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+    app.dl_url_entry.bind('<Button-1>', lambda e: app.dl_url_entry.focus_set())
     app.dl_url_entry.bind('<Return>', lambda e: app._add_to_dl_queue())
 
     # 구간 설정
@@ -30,13 +31,15 @@ def create_download_tab(app):
     time_row.pack(fill=tk.X, pady=2)
 
     ttk.Label(time_row, text="시작:").pack(side=tk.LEFT)
-    app.dl_start_time = ttk.Entry(time_row, width=10)
+    app.dl_start_time = ttk.Entry(time_row, width=10, takefocus=True)
     app.dl_start_time.pack(side=tk.LEFT, padx=2)
+    app.dl_start_time.bind('<Button-1>', lambda e: app.dl_start_time.focus_set())
     app.dl_start_time.insert(0, "")
 
     ttk.Label(time_row, text="종료:").pack(side=tk.LEFT, padx=(10, 0))
-    app.dl_end_time = ttk.Entry(time_row, width=10)
+    app.dl_end_time = ttk.Entry(time_row, width=10, takefocus=True)
     app.dl_end_time.pack(side=tk.LEFT, padx=2)
+    app.dl_end_time.bind('<Button-1>', lambda e: app.dl_end_time.focus_set())
 
     ttk.Label(time_row, text="(HH:MM:SS 또는 MM:SS)",
               foreground=Config.COLORS['muted']).pack(side=tk.LEFT, padx=10)
