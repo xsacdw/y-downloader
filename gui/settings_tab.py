@@ -5,45 +5,16 @@
 import tkinter as tk
 from tkinter import ttk
 
+from gui.scrollable import ScrollablePage
 from config import Config
 from dependencies import deps
 
 
 def create_settings_tab(app):
     """설정 탭 생성"""
-    tab = ttk.Frame(app.notebook)
-    app.notebook.add(tab, text="⚙️ 설정")
-
-    # 스크롤 가능한 프레임
-    canvas = tk.Canvas(tab, bg=Config.COLORS['frame_bg'], highlightthickness=0)
-    scrollbar = ttk.Scrollbar(tab, orient="vertical", command=canvas.yview)
-    scrollable_frame = ttk.Frame(canvas)
-
-    scrollable_frame.bind(
-        "<Configure>",
-        lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
-    )
-
-    canvas_window = canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
-    canvas.configure(yscrollcommand=scrollbar.set)
-
-    def on_canvas_configure(event):
-        canvas.itemconfigure(canvas_window, width=event.width)
-    canvas.bind('<Configure>', on_canvas_configure)
-
-    def on_mousewheel(event):
-        canvas.yview_scroll(-event.delta, "units")
-
-    def bind_wheel(widget):
-        widget.bind('<MouseWheel>', on_mousewheel)
-        for child in widget.winfo_children():
-            bind_wheel(child)
-
-    canvas.pack(side="left", fill="both", expand=True)
-    scrollbar.pack(side="right", fill="y")
-
+    tab = ScrollablePage(app.notebook, "⚙️ 설정").body
     # === 저장 경로 ===
-    path_frame = ttk.LabelFrame(scrollable_frame, text="저장 경로", padding=10)
+    path_frame = ttk.LabelFrame(tab, text="저장 경로", padding=10)
     path_frame.pack(fill=tk.X, padx=10, pady=5)
 
     path_row = ttk.Frame(path_frame)
@@ -57,7 +28,7 @@ def create_settings_tab(app):
                command=app._browse_save_path).pack(side=tk.LEFT)
 
     # === 쿠키 설정 ===
-    cookie_frame = ttk.LabelFrame(scrollable_frame, text="쿠키 설정 (로그인 필요 영상용)", padding=10)
+    cookie_frame = ttk.LabelFrame(tab, text="쿠키 설정 (로그인 필요 영상용)", padding=10)
     cookie_frame.pack(fill=tk.X, padx=10, pady=5)
 
     cookie_row = ttk.Frame(cookie_frame)
@@ -71,7 +42,7 @@ def create_settings_tab(app):
                command=app._browse_cookie_path).pack(side=tk.LEFT)
 
     # === 테마 설정 ===
-    theme_frame = ttk.LabelFrame(scrollable_frame, text="테마", padding=10)
+    theme_frame = ttk.LabelFrame(tab, text="테마", padding=10)
     theme_frame.pack(fill=tk.X, padx=10, pady=5)
 
     app.theme_var = tk.StringVar(value=app.settings.get('theme', 'system'))
@@ -82,7 +53,7 @@ def create_settings_tab(app):
                        value=value, command=app._change_theme).pack(side=tk.LEFT, padx=10)
 
     # === 클라우드 설정 ===
-    cloud_frame = ttk.LabelFrame(scrollable_frame, text="클라우드 업로드", padding=10)
+    cloud_frame = ttk.LabelFrame(tab, text="클라우드 업로드", padding=10)
     cloud_frame.pack(fill=tk.X, padx=10, pady=5)
 
     cloud_row1 = ttk.Frame(cloud_frame)
@@ -111,7 +82,7 @@ def create_settings_tab(app):
     app._update_cloud_status()
 
     # === YouTube API 키 ===
-    yt_api_frame = ttk.LabelFrame(scrollable_frame, text="YouTube API 키 (검색 날짜 정보용)", padding=10)
+    yt_api_frame = ttk.LabelFrame(tab, text="YouTube API 키 (검색 날짜 정보용)", padding=10)
     yt_api_frame.pack(fill=tk.X, padx=10, pady=5)
 
     yt_api_row = ttk.Frame(yt_api_frame)
@@ -128,7 +99,7 @@ def create_settings_tab(app):
               foreground=Config.COLORS['muted'], wraplength=500).pack(anchor='w', pady=2)
 
     # === HuggingFace 토큰 ===
-    hf_frame = ttk.LabelFrame(scrollable_frame, text="HuggingFace 토큰 (화자 분리용)", padding=10)
+    hf_frame = ttk.LabelFrame(tab, text="HuggingFace 토큰 (화자 분리용)", padding=10)
     hf_frame.pack(fill=tk.X, padx=10, pady=5)
 
     app.hf_token_entry = ttk.Entry(hf_frame, show='*')
@@ -136,14 +107,14 @@ def create_settings_tab(app):
     app.hf_token_entry.pack(fill=tk.X, padx=5)
 
     # === 의존성 상태 ===
-    dep_frame = ttk.LabelFrame(scrollable_frame, text="의존성 상태", padding=10)
+    dep_frame = ttk.LabelFrame(tab, text="의존성 상태", padding=10)
     dep_frame.pack(fill=tk.X, padx=10, pady=5)
 
     dep_text = deps.get_status_text()
     ttk.Label(dep_frame, text=dep_text, justify=tk.LEFT).pack(anchor=tk.W)
 
     # === 오류 로그 ===
-    error_frame = ttk.LabelFrame(scrollable_frame, text="오류 로그", padding=10)
+    error_frame = ttk.LabelFrame(tab, text="오류 로그", padding=10)
     error_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
 
     error_btn_row = ttk.Frame(error_frame)
@@ -200,7 +171,6 @@ def create_settings_tab(app):
     app._refresh_error_logs()
 
     # === 저장 버튼 ===
-    ttk.Button(scrollable_frame, text="💾 설정 저장",
+    ttk.Button(tab, text="💾 설정 저장",
                command=app._save_settings).pack(pady=20)
 
-    bind_wheel(scrollable_frame)

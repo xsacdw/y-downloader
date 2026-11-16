@@ -5,13 +5,14 @@
 import tkinter as tk
 from tkinter import ttk
 
+from gui.scrollable import ScrollablePage
 from config import Config
 
 
 def create_frame_extract_tab(app):
     """장면 이미지 추출 탭 생성"""
-    tab = ttk.Frame(app.notebook)
-    app.notebook.add(tab, text="🖼 장면 이미지 추출")
+    tab = ScrollablePage(app.notebook, "🖼 장면 이미지 추출").body
+
 
     input_frame = ttk.LabelFrame(tab, text="YouTube URL → 장면 이미지", padding=10)
     input_frame.pack(fill=tk.X, padx=10, pady=5)

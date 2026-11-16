@@ -1,9 +1,8 @@
 #!/bin/bash
+set -e
 # YouTube Downloader - macOS App Launcher
-# Uses hardcoded project path for reliability
 
-# Project directory (absolute path)
-PROJECT_DIR="/Users/junseong/00.PJ/3. youtube_downloader"
+PROJECT_DIR="$(cd -P "$(dirname "$0")/../../.." && pwd)"
 
 cd "$PROJECT_DIR"
 

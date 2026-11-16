@@ -7,13 +7,14 @@ import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from gui.scrollable import ScrollablePage
 from config import Config, DLItem
 
 
 def create_scrape_tab(app):
     """강의 스크래핑 탭 생성 — app은 App 인스턴스"""
-    tab = ttk.Frame(app.notebook)
-    app.notebook.add(tab, text="📚 강의 추출")
+    tab = ScrollablePage(app.notebook, "📚 강의 추출").body
+
 
     # === URL 입력 영역 ===
     input_frame = ttk.LabelFrame(tab, text="강의 페이지 URL", padding=10)

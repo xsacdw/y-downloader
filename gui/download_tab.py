@@ -5,13 +5,14 @@
 import tkinter as tk
 from tkinter import ttk
 
+from gui.scrollable import ScrollablePage
 from config import Config, Status
 
 
 def create_download_tab(app):
     """다운로드 탭 생성 — app은 App 인스턴스"""
-    tab = ttk.Frame(app.notebook)
-    app.notebook.add(tab, text="📥 다운로드")
+    tab = ScrollablePage(app.notebook, "📥 다운로드").body
+
 
     # === URL 입력 영역 ===
     input_frame = ttk.LabelFrame(tab, text="URL 입력", padding=10)
@@ -88,10 +89,10 @@ def create_download_tab(app):
     app.dl_tree.heading('progress', text='진행률')
     app.dl_tree.heading('speed', text='속도')
 
-    app.dl_tree.column('title', width=400)
-    app.dl_tree.column('status', width=80, anchor='center')
-    app.dl_tree.column('progress', width=100, anchor='center')
-    app.dl_tree.column('speed', width=100, anchor='center')
+    app.dl_tree.column('title', width=250)
+    app.dl_tree.column('status', width=80, anchor='center', stretch=False)
+    app.dl_tree.column('progress', width=100, anchor='center', stretch=False)
+    app.dl_tree.column('speed', width=100, anchor='center', stretch=False)
 
     dl_scroll = ttk.Scrollbar(queue_frame, orient=tk.VERTICAL, command=app.dl_tree.yview)
     app.dl_tree.configure(yscrollcommand=dl_scroll.set)

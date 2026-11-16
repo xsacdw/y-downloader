@@ -6,13 +6,14 @@ import tkinter as tk
 from tkinter import ttk
 from typing import List
 
+from gui.scrollable import ScrollablePage
 from config import SearchResult
 
 
 def create_search_tab(app):
     """검색 탭 생성"""
-    tab = ttk.Frame(app.notebook)
-    app.notebook.add(tab, text="🔍 검색")
+    tab = ScrollablePage(app.notebook, "🔍 검색").body
+
 
     # 검색 입력
     search_frame = ttk.LabelFrame(tab, text="유튜브 검색", padding=10)
@@ -41,11 +42,11 @@ def create_search_tab(app):
     app.search_tree.heading('duration', text='길이', command=lambda: app._sort_search('duration'))
     app.search_tree.heading('views', text='조회수', command=lambda: app._sort_search('views'))
 
-    app.search_tree.column('title', width=350)
-    app.search_tree.column('channel', width=120)
-    app.search_tree.column('upload_date', width=90, anchor='center')
-    app.search_tree.column('duration', width=70, anchor='center')
-    app.search_tree.column('views', width=70, anchor='center')
+    app.search_tree.column('title', width=195)
+    app.search_tree.column('channel', width=108)
+    app.search_tree.column('upload_date', width=90, anchor='center', stretch=False)
+    app.search_tree.column('duration', width=70, anchor='center', stretch=False)
+    app.search_tree.column('views', width=70, anchor='center', stretch=False)
 
     search_scroll = ttk.Scrollbar(result_frame, orient=tk.VERTICAL, command=app.search_tree.yview)
     app.search_tree.configure(yscrollcommand=search_scroll.set)

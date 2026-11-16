@@ -5,25 +5,28 @@
 import tkinter as tk
 from tkinter import ttk
 
+from gui.scrollable import ScrollablePage
+
 
 def show_speaker_edit_dialog(root, item, on_save=None):
     """항목별 화자 이름 편집 다이얼로그"""
     dialog = tk.Toplevel(root)
     dialog.title("화자 이름 편집")
     dialog.geometry("400x300")
+    dialog.minsize(300, 180)
     dialog.transient(root)
     dialog.grab_set()
 
-    ttk.Label(dialog, text=f"파일: {item.filename}").pack(pady=10)
+    ttk.Label(dialog, text=f"파일: {item.filename}", wraplength=270).pack(pady=10)
 
-    frame = ttk.Frame(dialog)
-    frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
+    page = ScrollablePage(dialog)
+    page.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
 
     entries = {}
     speakers = list(item.speaker_map.keys()) if item.speaker_map else ['SPEAKER_00', 'SPEAKER_01']
 
     for speaker in speakers:
-        row = ttk.Frame(frame)
+        row = ttk.Frame(page.body)
         row.pack(fill=tk.X, pady=2)
 
         ttk.Label(row, text=f"{speaker}:").pack(side=tk.LEFT)
@@ -41,7 +44,8 @@ def show_speaker_edit_dialog(root, item, on_save=None):
             on_save()
         dialog.destroy()
 
-    ttk.Button(dialog, text="저장", command=save).pack(pady=10)
+    ttk.Button(dialog, text="저장", command=save).pack(side=tk.BOTTOM, before=page, pady=10)
+    page.bind_contents()
 
 
 def show_global_speaker_edit_dialog(root, transcriber, on_save=None):
@@ -49,19 +53,20 @@ def show_global_speaker_edit_dialog(root, transcriber, on_save=None):
     dialog = tk.Toplevel(root)
     dialog.title("전역 화자 이름 설정")
     dialog.geometry("400x350")
+    dialog.minsize(300, 180)
     dialog.transient(root)
     dialog.grab_set()
 
     ttk.Label(dialog, text="자주 사용하는 화자 이름을 미리 설정하세요").pack(pady=10)
 
-    frame = ttk.Frame(dialog)
-    frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
+    page = ScrollablePage(dialog)
+    page.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
 
     entries = {}
     default_speakers = ['SPEAKER_00', 'SPEAKER_01', 'SPEAKER_02', 'SPEAKER_03']
 
     for speaker in default_speakers:
-        row = ttk.Frame(frame)
+        row = ttk.Frame(page.body)
         row.pack(fill=tk.X, pady=2)
 
         ttk.Label(row, text=f"{speaker}:").pack(side=tk.LEFT)
@@ -81,7 +86,8 @@ def show_global_speaker_edit_dialog(root, transcriber, on_save=None):
             on_save()
         dialog.destroy()
 
-    ttk.Button(dialog, text="저장", command=save).pack(pady=10)
+    ttk.Button(dialog, text="저장", command=save).pack(side=tk.BOTTOM, before=page, pady=10)
+    page.bind_contents()
 
 
 def show_dropbox_auth_dialog(root, cloud_uploader, on_success=None):
@@ -91,13 +97,14 @@ def show_dropbox_auth_dialog(root, cloud_uploader, on_success=None):
     dialog = tk.Toplevel(root)
     dialog.title("Dropbox 인증")
     dialog.geometry("400x150")
+    dialog.minsize(340, 150)
     dialog.transient(root)
     dialog.grab_set()
 
     ttk.Label(dialog, text="Dropbox 액세스 토큰을 입력하세요:").pack(pady=10)
 
     token_entry = ttk.Entry(dialog, width=50)
-    token_entry.pack(padx=20, pady=5)
+    token_entry.pack(fill=tk.X, padx=20, pady=5)
 
     def auth():
         token = token_entry.get().strip()

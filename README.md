@@ -31,19 +31,15 @@
 
 ## 설치
 
-### 필수 의존성
+Tkinter가 포함된 Python 3.11 이상과 FFmpeg(`ffmpeg`, `ffprobe`)가 필요합니다.
+최신 YouTube 영상 다운로드에는 Deno도 설치해 주세요. macOS에서 Homebrew를 사용한다면 `brew install ffmpeg deno`로 설치할 수 있습니다.
+
 ```bash
-pip install yt-dlp
+python3 -m venv venv
+venv/bin/python -m pip install -r requirements.txt
 ```
 
-### 권장 의존성 (자막 생성)
-```bash
-# faster-whisper (권장, 더 빠름)
-pip install faster-whisper
-
-# 또는 openai-whisper
-pip install openai-whisper
-```
+기존 설치를 업데이트할 때도 위의 의존성 설치 명령을 실행하세요. 자막 생성에 사용되는 faster-whisper와 호환되는 PyAV가 설치됩니다.
 
 ### 선택적 의존성
 ```bash
@@ -63,15 +59,12 @@ pip install google-api-python-client google-auth-oauthlib
 pip install dropbox
 ```
 
-### 전체 설치 (한 번에)
-```bash
-pip install yt-dlp faster-whisper pyannote.audio deep-translator tkinterdnd2
-```
-
 ## 실행
 ```bash
-python main.py
+venv/bin/python main.py
 ```
+
+macOS에서는 설치 후 저장소 안의 `YouTubeDownloader.app`을 Finder에서 열 수 있습니다. 응용 프로그램 폴더에 바로가기를 추가하려면 저장소를 원하는 위치에 둔 뒤 `./scripts/install_shortcut.sh`를 실행하세요.
 
 ## 사용법
 
