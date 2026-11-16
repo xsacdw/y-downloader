@@ -27,6 +27,7 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 
 from gui.theme import apply_theme
+from gui.scrollable import ScrollablePage
 from gui.download_tab import create_download_tab
 from gui.search_tab import create_search_tab
 from gui.transcribe_tab import create_transcribe_tab
@@ -45,7 +46,7 @@ class App:
         self.root = root
         self.root.title(f"{Config.APP_NAME} v{Config.APP_VERSION}")
         self.root.geometry("1050x800")
-        self.root.minsize(900, 650)
+        self.root.minsize(680, 440)
 
         # 설정 로드
         defaults = self._default_settings()
@@ -159,7 +160,7 @@ class App:
         """시각적 드롭 영역 생성"""
         colors = Config.COLORS
         normal_bg = colors.get('frame_bg', '#f0f0f0')
-        normal_fg = colors.get('muted', '#999999')
+        normal_fg = colors['fg']
         hover_bg = '#dceeff' if self.current_theme != 'dark' else '#1a3a5c'
         hover_fg = colors.get('info', '#0066cc')
         border_color = colors.get('muted', '#cccccc')
@@ -169,12 +170,12 @@ class App:
         zone = tk.Frame(border_frame, bg=normal_bg)
         zone.pack(fill=tk.BOTH, expand=True)
 
-        icon_label = tk.Label(zone, text=icon, font=('', 22), bg=normal_bg, fg=normal_fg)
-        icon_label.pack(pady=(12, 2))
+        icon_label = tk.Label(zone, text=icon, font=('', 19), bg=normal_bg, fg=normal_fg)
+        icon_label.grid(row=0, column=0, rowspan=2, padx=(10, 6))
         text_label = tk.Label(zone, text=text, font=('', 12, 'bold'), bg=normal_bg, fg=normal_fg)
-        text_label.pack()
+        text_label.grid(row=0, column=1, sticky="w", pady=(6, 0))
         sub_label = tk.Label(zone, text=subtext, font=('', 9), bg=normal_bg, fg=normal_fg)
-        sub_label.pack(pady=(0, 10))
+        sub_label.grid(row=1, column=1, sticky="w", pady=(0, 6))
 
         for widget in [zone, icon_label, text_label, sub_label]:
             widget.drop_target_register(dnd_type)
@@ -258,6 +259,7 @@ class App:
 
     def _create_ui(self):
         self.notebook = ttk.Notebook(self.root)
+        self._create_statusbar()
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
         create_download_tab(self)
@@ -267,9 +269,10 @@ class App:
         create_settings_tab(self)
         create_scrape_tab(self)
 
+        for page in self.notebook.winfo_children():
+            page.bind_contents()
+        self.notebook.enable_traversal()
         self._bind_global_keys()
-
-        self._create_statusbar()
 
     def _create_statusbar(self):
         status_frame = ttk.Frame(self.root)
@@ -327,6 +330,8 @@ class App:
     def _change_theme(self):
         self.current_theme = self.theme_var.get()
         apply_theme(self.root, self.current_theme)
+        for page in self.notebook.winfo_children():
+            page.canvas.configure(bg=Config.COLORS['frame_bg'])
         messagebox.showinfo("테마 변경", "테마가 변경되었습니다.\n일부 변경사항은 앱 재시작 후 적용됩니다.")
 
     def _bind_global_keys(self):
@@ -1052,7 +1057,16 @@ class App:
         preview = tk.Toplevel(self.root)
         preview.title(f"장면 이미지 크게 보기 - {self._format_scene_timestamp(candidate.timestamp)}")
         preview.geometry("1000x720")
+        preview.minsize(300, 180)
         preview.transient(self.root)
+
+        footer = ttk.Frame(preview)
+        footer.pack(side=tk.BOTTOM, fill=tk.X, padx=12, pady=(0, 12))
+        ttk.Label(
+            footer,
+            text=f"{candidate.index:03d} | {self._format_scene_timestamp(candidate.timestamp)}",
+        ).pack(side=tk.LEFT)
+        ttk.Button(footer, text="닫기", command=preview.destroy).pack(side=tk.RIGHT)
 
         try:
             image = tk.PhotoImage(file=candidate.path)
@@ -1065,14 +1079,6 @@ class App:
             ttk.Label(preview, text="이미지를 불러올 수 없습니다.").pack(
                 fill=tk.BOTH, expand=True, padx=12, pady=12
             )
-
-        footer = ttk.Frame(preview)
-        footer.pack(fill=tk.X, padx=12, pady=(0, 12))
-        ttk.Label(
-            footer,
-            text=f"{candidate.index:03d} | {self._format_scene_timestamp(candidate.timestamp)}",
-        ).pack(side=tk.LEFT)
-        ttk.Button(footer, text="닫기", command=preview.destroy).pack(side=tk.RIGHT)
 
     def _show_scene_selection_dialog(self, results):
         dialog = tk.Toplevel(self.root)
@@ -1090,51 +1096,12 @@ class App:
         count = sum(len(result.candidates) for result in results)
         ttk.Label(dialog, text=f"후보 이미지 {count}개").pack(fill=tk.X, padx=12, pady=(0, 8))
 
-        content = ttk.Frame(dialog)
+        dialog.minsize(520, 280)
+        button_row = ttk.Frame(dialog)
+        button_row.pack(side=tk.BOTTOM, fill=tk.X, padx=12, pady=12)
+        content = ScrollablePage(dialog)
         content.pack(fill=tk.BOTH, expand=True, padx=12, pady=4)
-
-        canvas = tk.Canvas(content, bg=Config.COLORS['frame_bg'], highlightthickness=0)
-        scrollbar = ttk.Scrollbar(content, orient=tk.VERTICAL, command=canvas.yview)
-        body = ttk.Frame(canvas)
-        window = canvas.create_window((0, 0), window=body, anchor="nw")
-
-        def on_configure(event):
-            canvas.configure(scrollregion=canvas.bbox("all"))
-
-        def on_canvas_configure(event):
-            canvas.itemconfigure(window, width=event.width)
-
-        body.bind("<Configure>", on_configure)
-        canvas.bind("<Configure>", on_canvas_configure)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 0), pady=4)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 12), pady=4)
-
-        def on_mousewheel(event):
-            if getattr(event, "num", None) == 4:
-                canvas.yview_scroll(-1, "units")
-            elif getattr(event, "num", None) == 5:
-                canvas.yview_scroll(1, "units")
-            else:
-                delta = getattr(event, "delta", 0)
-                if delta:
-                    canvas.yview_scroll(-1 if delta > 0 else 1, "units")
-            return "break"
-
-        def bind_mousewheel(event=None):
-            canvas.bind_all("<MouseWheel>", on_mousewheel)
-            canvas.bind_all("<Button-4>", on_mousewheel)
-            canvas.bind_all("<Button-5>", on_mousewheel)
-
-        def unbind_mousewheel(event=None):
-            canvas.unbind_all("<MouseWheel>")
-            canvas.unbind_all("<Button-4>")
-            canvas.unbind_all("<Button-5>")
-
-        canvas.bind("<Enter>", bind_mousewheel)
-        body.bind("<Enter>", bind_mousewheel)
-        canvas.bind("<Leave>", unbind_mousewheel)
-        dialog.bind("<Destroy>", unbind_mousewheel, add="+")
+        body = content.body
 
         selections = []
         self._scene_popup_images = []
@@ -1171,8 +1138,7 @@ class App:
                 ttk.Checkbutton(card, text=label, variable=var).pack(anchor=tk.W)
                 selections.append((result, candidate, var))
 
-        button_row = ttk.Frame(dialog)
-        button_row.pack(fill=tk.X, padx=12, pady=12)
+        content.bind_contents()
 
         def set_all(value: bool):
             for _, _, var in selections:

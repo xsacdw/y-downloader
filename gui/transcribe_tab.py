@@ -5,14 +5,15 @@
 import tkinter as tk
 from tkinter import ttk
 
+from gui.scrollable import ScrollablePage
 from config import Config, WHISPER_MODELS, DEFAULT_WHISPER_MODEL
 from dependencies import deps
 
 
 def create_transcribe_tab(app):
     """자막 생성 탭 생성"""
-    tab = ttk.Frame(app.notebook)
-    app.notebook.add(tab, text="📝 자막 생성")
+    tab = ScrollablePage(app.notebook, "📝 자막 생성").body
+
 
     # === URL 입력 영역 ===
     url_frame = ttk.LabelFrame(tab, text="YouTube URL → 자막", padding=10)
@@ -74,9 +75,9 @@ def create_transcribe_tab(app):
         app.tr_model.set(WHISPER_MODELS[DEFAULT_WHISPER_MODEL]["label"])
     app.tr_model.pack(side=tk.LEFT, padx=5)
 
-    ttk.Label(model_row, text="언어:").pack(side=tk.LEFT, padx=(20, 0))
+    ttk.Label(model_row, text="언어:").pack(side=tk.LEFT, padx=(8, 0))
     lang_values = [f"{v} ({k})" for k, v in Config.WHISPER_LANGS.items()]
-    app.tr_lang = ttk.Combobox(model_row, values=lang_values, width=15, state='readonly')
+    app.tr_lang = ttk.Combobox(model_row, values=lang_values, width=14, state='readonly')
     saved_lang = app.settings.get('language', '자동 (auto)')
     if saved_lang in Config.WHISPER_LANGS:
         saved_lang = f"{Config.WHISPER_LANGS[saved_lang]} ({saved_lang})"
@@ -138,7 +139,7 @@ def create_transcribe_tab(app):
 
     ttk.Button(btn_row, text="+ 대기열 추가",
                command=app._add_to_tr_queue_btn).pack(side=tk.LEFT, padx=2)
-    ttk.Button(btn_row, text="▶ 시작",
+    ttk.Button(btn_row, text="▶ 변환 시작",
                command=app._start_transcribe).pack(side=tk.LEFT, padx=2)
     ttk.Button(btn_row, text="⏹ 중지",
                command=app._stop_transcribe).pack(side=tk.LEFT, padx=2)
@@ -150,17 +151,17 @@ def create_transcribe_tab(app):
     queue_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
 
     columns = ('filename', 'status', 'progress', 'segments')
-    app.tr_tree = ttk.Treeview(queue_frame, columns=columns, show='headings', height=8)
+    app.tr_tree = ttk.Treeview(queue_frame, columns=columns, show='headings', height=5)
 
     app.tr_tree.heading('filename', text='파일명')
     app.tr_tree.heading('status', text='상태')
     app.tr_tree.heading('progress', text='진행률')
     app.tr_tree.heading('segments', text='세그먼트')
 
-    app.tr_tree.column('filename', width=350)
-    app.tr_tree.column('status', width=80, anchor='center')
-    app.tr_tree.column('progress', width=100, anchor='center')
-    app.tr_tree.column('segments', width=100, anchor='center')
+    app.tr_tree.column('filename', width=250)
+    app.tr_tree.column('status', width=80, anchor='center', stretch=False)
+    app.tr_tree.column('progress', width=90, anchor='center', stretch=False)
+    app.tr_tree.column('segments', width=100, anchor='center', stretch=False)
 
     tr_scroll = ttk.Scrollbar(queue_frame, orient=tk.VERTICAL, command=app.tr_tree.yview)
     app.tr_tree.configure(yscrollcommand=tr_scroll.set)
@@ -194,7 +195,7 @@ def create_transcribe_tab(app):
     preview_frame = ttk.LabelFrame(tab, text="실시간 미리보기", padding=5)
     preview_frame.pack(fill=tk.X, padx=10, pady=5)
 
-    app.tr_preview = ttk.Label(preview_frame, text="", wraplength=800)
+    app.tr_preview = ttk.Label(preview_frame, text="", wraplength=550)
     app.tr_preview.pack(fill=tk.X)
 
     # 진행률 바
