@@ -248,3 +248,32 @@ class TestDownloaderSceneCallback:
         )
 
         assert seen == []
+
+
+@pytest.mark.parametrize(("start", "end", "expected"), [
+    ("00:44", "00:48", {"start_time": 44, "end_time": 48}),
+    (None, "5", {"start_time": 0, "end_time": 5}),
+    ("5", None, {"start_time": 5, "end_time": float("inf")}),
+    ("9", "5", None),
+    ("invalid", "5", None),
+])
+def test_download_item_section(tmp_path, start, end, expected):
+    item = DLItem(url="https://www.youtube.com/watch?v=abc", start_time=start, end_time=end)
+    client = MagicMock()
+    ydl = client.return_value.__enter__.return_value
+    ydl.extract_info.return_value = {"title": "Sample", "requested_downloads": [
+        {"filepath": str(tmp_path / "Sample clip.mp4")},
+    ]}
+    with patch.object(mock_deps, "has_ytdlp", True), patch.dict(
+        sys.modules, {"yt_dlp": MagicMock(YoutubeDL=client)}
+    ):
+        assert Downloader(str(tmp_path)).download_item(item, "720p", True) is (expected is not None)
+
+    if expected is None:
+        client.assert_not_called()
+    else:
+        opts = client.call_args.args[0]
+        assert opts["download_ranges"]({"duration": 60}, ydl) == [expected]
+        assert "download_archive" not in opts
+        assert opts["force_keyframes_at_cuts"]
+        assert item.output == str(tmp_path / "Sample clip.mp4")
