@@ -1,7 +1,9 @@
 fastapi
 uvicorn[standard]
-yt-dlp
+yt-dlp[default]
 faster-whisper
+# faster-whisper 1.2.1 uses av.open(metadata_errors=...), removed in PyAV 19.
+av>=11,<19
 python-multipart
 slowapi
 loguru

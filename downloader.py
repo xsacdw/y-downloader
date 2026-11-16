@@ -9,6 +9,7 @@
 
 import os
 import threading
+from math import isfinite
 from typing import Callable, Optional, List
 
 from config import Config, Status, DLItem, SearchResult
@@ -401,31 +402,34 @@ class Downloader:
         if self.cookie_path and os.path.isfile(self.cookie_path):
             opts['cookiefile'] = self.cookie_path
         
-        # 중복 건너뛰기 (화질별 분리)
-        if skip_existing:
-            archive_name = f'.downloaded_{quality}.txt'
-            opts['download_archive'] = os.path.join(self.save_path, archive_name)
-        
-        # 구간 다운로드 설정
-        if item.start_time or item.end_time:
-            download_ranges = []
+        has_range = bool(item.start_time or item.end_time)
+        if has_range:
             start_sec = parse_time_str(item.start_time) if item.start_time else 0
             end_sec = parse_time_str(item.end_time) if item.end_time else None
-            
-            if start_sec is not None or end_sec is not None:
-                # yt-dlp의 download_ranges 사용
-                def make_range(info_dict, ydl):
-                    ranges = []
-                    if start_sec is not None and end_sec is not None:
-                        ranges.append((start_sec, end_sec))
-                    elif start_sec is not None:
-                        ranges.append((start_sec, float('inf')))
-                    elif end_sec is not None:
-                        ranges.append((0, end_sec))
-                    return ranges
-                
-                opts['download_ranges'] = make_range
-                opts['force_keyframes_at_cuts'] = True
+            if (start_sec is None or not isfinite(start_sec) or start_sec < 0
+                    or (item.end_time and (end_sec is None or not isfinite(end_sec) or end_sec <= start_sec))):
+                item.error = "구간 시간을 확인하세요. 시작은 0 이상, 종료는 시작보다 뒤여야 합니다."
+                return False
+
+            def make_range(info_dict, _ydl):
+                duration = info_dict.get('duration')
+                if duration and start_sec >= duration:
+                    raise ValueError("구간 시작 시간이 영상 길이를 벗어났습니다.")
+                return [{
+                    'start_time': start_sec,
+                    'end_time': end_sec if end_sec is not None else float('inf'),
+                }]
+
+            opts['download_ranges'] = make_range
+            opts['force_keyframes_at_cuts'] = True
+            start_label = str(start_sec).removesuffix('.0')
+            end_label = str(end_sec).removesuffix('.0') if end_sec is not None else 'end'
+            base, ext = os.path.splitext(outtmpl)
+            opts['outtmpl'] = f'{base} [%(id)s {start_label}-{end_label}s]{ext}'
+        elif skip_existing:
+            # yt-dlp's archive keys by video ID, so only whole videos share it.
+            archive_name = f'.downloaded_{quality}.txt'
+            opts['download_archive'] = os.path.join(self.save_path, archive_name)
         
         try:
             # 다운로드 실제 발생 여부 추적
@@ -450,14 +454,18 @@ class Downloader:
                         item.title = info.get('title', item.title)[:50]
 
                     # 정확한 출력 파일 경로 계산
+                    downloads = info.get('requested_downloads') if has_range else None
+                    clip_path = downloads[0].get('filepath') if downloads else None
                     base_path = ydl.prepare_filename(info)
-                    if is_mp3:
+                    if clip_path:
+                        item.output = clip_path
+                    elif is_mp3:
                         item.output = os.path.splitext(base_path)[0] + '.mp3'
                     else:
                         item.output = os.path.splitext(base_path)[0] + '.mp4'
 
             # 중복 건너뛰기로 스킵된 경우
-            if not download_occurred and skip_existing:
+            if not download_occurred and skip_existing and not has_range:
                 if item.output and os.path.exists(item.output):
                     logger.info("Skipped (already downloaded, file exists): {}", item.url)
                     self._on_log(f"  ⏭ 이미 다운로드됨 (기존 파일 사용)")
