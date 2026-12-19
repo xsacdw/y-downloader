@@ -225,7 +225,7 @@ class Dependencies:
             f"FFmpeg: {'✓' if self.has_ffmpeg else '✗'}",
             f"화자분리: {'✓' if self.has_diarization else '✗'}",
             f"번역: {'✓' if self.has_translator else '✗'}",
-            f"GPU: {self.cuda_device if self.has_cuda else 'CPU 모드'}",
+            f"GPU: {self.cuda_device if self.has_cuda else ('Apple GPU (MLX)' if self.has_mlx_whisper else 'CPU 모드')}",
             f"Google Drive: {'✓' if self.has_gdrive else '✗'}",
             f"Dropbox: {'✓' if self.has_dropbox else '✗'}",
             f"드래그앤드롭: {'✓' if self.has_tkdnd else '✗ (tkinterdnd2 필요)'}"

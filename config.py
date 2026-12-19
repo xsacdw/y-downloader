@@ -111,8 +111,9 @@ class Config:
 # Whisper model presets (curated list)
 WHISPER_MODELS = {
     "large-v3-turbo-8bit": {
-        "label": "Large V3 Turbo 8bit (권장)",
-        "mlx_repo": "mlx-community/whisper-large-v3-turbo-8bit",
+        "label": "Large V3 Turbo (권장)",
+        # key kept for saved settings; the -8bit repo ships model.safetensors, which mlx-whisper 0.4.3 cannot load
+        "mlx_repo": "mlx-community/whisper-large-v3-turbo",
         "faster_name": "large-v3-turbo",
         "openai_name": "large-v3-turbo",
     },

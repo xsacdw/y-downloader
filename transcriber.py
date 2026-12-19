@@ -381,7 +381,7 @@ class Transcriber:
 
         # Metal 캐시 메모리 누수 방지 (긴 오디오 처리 시 필수)
         # GitHub issue ml-explore/mlx-examples#1254
-        mx.metal.set_cache_limit(512 * 1024 * 1024)  # 512MB
+        mx.set_cache_limit(512 * 1024 * 1024)  # 512MB
 
         logger.info("Starting mlx-whisper transcription: {} (lang={})", audio_path, lang)
         lang_param = None if lang == "auto" else lang
@@ -471,6 +471,7 @@ class Transcriber:
             item.partial_segments = []
             item.resume_from = 0
 
+        last_err = None
         for chunk_idx in range(num_chunks):
             if self._cancel:
                 # 취소 시 이미 변환된 세그먼트 보존 (resume 용)
@@ -578,6 +579,7 @@ class Transcriber:
                     )
 
             except Exception as e:
+                last_err = e
                 logger.error("MLX chunk {} transcription failed: {}", chunk_idx, e)
                 self._on_log(f"  ❌ 청크 {chunk_idx+1} 변환 실패: {e}")
             finally:
@@ -589,8 +591,8 @@ class Transcriber:
                     pass
 
                 # Metal 캐시 정리 (메모리 안정화)
-                mx.metal.set_cache_limit(0)
-                mx.metal.set_cache_limit(512 * 1024 * 1024)
+                mx.set_cache_limit(0)
+                mx.set_cache_limit(512 * 1024 * 1024)
 
             # 청크 완료 로그 (진행률은 세그먼트별로 이미 업데이트됨)
             elapsed = time.time() - file_start_time
@@ -601,6 +603,10 @@ class Transcriber:
             self._on_segments(len(all_segs), f"{chunk_progress:.0f}%")
             self._on_log(f"  📊 {len(all_segs)}개 세그먼트 | {chunk_progress:.0f}% | "
                          f"경과 {fmt_duration(elapsed)} | ETA {fmt_duration(eta)}")
+
+        # Every chunk failed: fail the item instead of saving empty subtitle files
+        if not all_segs and last_err is not None:
+            raise RuntimeError(f"모든 청크 변환 실패: {last_err}")
 
         item.segments_total = len(all_segs)
         item.progress = 100
